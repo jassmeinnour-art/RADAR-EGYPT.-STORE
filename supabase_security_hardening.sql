@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS public.marketer_sp_api_settings (
   user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   key_mode TEXT NOT NULL DEFAULT 'shared' CHECK (key_mode IN ('shared', 'custom')),
   client_id TEXT DEFAULT '',
+  client_secret TEXT DEFAULT '',
   client_secret_encrypted TEXT DEFAULT '',
   application_id TEXT DEFAULT '',
   marketplace_id TEXT DEFAULT 'ARBP9OOSHTCHU',
@@ -65,6 +66,15 @@ CREATE TABLE IF NOT EXISTS public.marketer_sp_api_settings (
   region TEXT DEFAULT 'eu-west-1',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS key_mode TEXT NOT NULL DEFAULT 'shared';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS client_id TEXT DEFAULT '';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS client_secret TEXT DEFAULT '';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS client_secret_encrypted TEXT DEFAULT '';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS application_id TEXT DEFAULT '';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS marketplace_id TEXT DEFAULT 'ARBP9OOSHTCHU';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS iam_arn TEXT DEFAULT '';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS region TEXT DEFAULT 'eu-west-1';
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.marketer_sp_api_settings TO authenticated;
 
 -- Competitor prices table (scoped via product_id / trader ownership)
 CREATE TABLE IF NOT EXISTS public.competitor_prices (

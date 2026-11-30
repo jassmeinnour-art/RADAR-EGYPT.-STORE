@@ -12,6 +12,7 @@ import {
   saveAmazonSpApiSettings,
   getTraderAmazonConnection,
   saveTraderAmazonConnection,
+  invokeAmazonSpApiSyncEdgeFunction,
 } from '../utils/sellerCentralExcelImporter';
 import {
   getTraderCompetingStores,
@@ -334,7 +335,115 @@ describe('Multi-Marketer Isolation & Account ("حسابي") Tests', () => {
       const body = JSON.parse(String(putCall![1]!.body));
       expect(body.keyMode).toBe('custom');
       expect(body.clientId).toBe('amzn1.application-oa2-client.myCustomApp');
+      expect(body.clientSecret).toBe('amzn1.oa2-cs.v1.mySecret');
       expect(body.applicationId).toBe('amzn1.sp.solution.myAppId');
+    });
+
+    expect(screen.getByTestId('sp-api-bound-user-id')).toHaveTextContent('uid-marketer-a');
+    await waitFor(() => {
+      expect(screen.getByTestId('sp-api-db-status')).toHaveTextContent(/محفوظة ومشفرة في قاعدة البيانات/);
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps custom keyMode active on SP-API sync after reload when secret is stored on server (hasClientSecret=true) and supports reset', async () => {
+    setSupabaseActiveUserId('uid-marketer-a');
+    saveTraderAmazonConnection({
+      traderId: 'trd-khalid-1',
+      sellerId: 'A_SELLER_A',
+      refreshToken: 'Atzr|MarketerATraderToken',
+    });
+
+    // Simulate a fresh browser session after reload where plaintext clientSecret is NOT in localStorage,
+    // only keyMode='custom', clientId, and hasClientSecret=true from GET /api/marketer/sp-api-settings
+    saveAmazonSpApiSettings({
+      userId: 'uid-marketer-a',
+      keyMode: 'custom',
+      clientId: 'amzn1.application-oa2-client.marketerAOnly',
+      clientSecret: '',
+      hasClientSecret: true,
+      applicationId: 'amzn1.sp.solution.appA',
+      savedInDatabase: true,
+    });
+
+    const syncFetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/amazon/sp-api/pull-products')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            products: [],
+            source: 'sp_api_live',
+            message: 'OK',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/marketer/sp-api-settings') && init?.method === 'DELETE') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            settings: {
+              userId: 'uid-marketer-a',
+              keyMode: 'shared',
+              clientId: '',
+              hasClientSecret: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/marketer/sp-api-settings')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            savedInDatabase: true,
+            settings: {
+              userId: 'uid-marketer-a',
+              keyMode: 'custom',
+              clientId: 'amzn1.application-oa2-client.marketerAOnly',
+              hasClientSecret: true,
+              maskedClientSecret: '••••retA',
+              applicationId: 'amzn1.sp.solution.appA',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/amazon/sp-api/oauth-config')) {
+        return new Response(JSON.stringify({ success: true, clientId: 'shared-cid' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    vi.stubGlobal('fetch', syncFetchMock);
+
+    await invokeAmazonSpApiSyncEdgeFunction('trd-khalid-1');
+
+    const pullCall = syncFetchMock.mock.calls.find(([u]) =>
+      String(u).includes('/api/amazon/sp-api/pull-products')
+    );
+    expect(pullCall).toBeTruthy();
+    const pullBody = JSON.parse(String(pullCall![1]!.body));
+    const pullHeaders = (pullCall![1]!.headers || {}) as Record<string, string>;
+    expect(pullBody.keyMode).toBe('custom');
+    expect(pullBody.clientId).toBe('amzn1.application-oa2-client.marketerAOnly');
+    expect(pullHeaders['x-user-id']).toBe('uid-marketer-a');
+
+    // Also validate AccountSettingsPage reset button clears back to shared via DELETE
+    render(<AccountSettingsPage onShowToast={vi.fn()} />);
+    const resetBtn = await screen.findByTestId('sp-api-reset-custom-btn');
+    fireEvent.click(resetBtn);
+
+    await waitFor(() => {
+      const delCall = syncFetchMock.mock.calls.find(
+        ([u, i]) => String(u).includes('/api/marketer/sp-api-settings') && i?.method === 'DELETE'
+      );
+      expect(delCall).toBeTruthy();
     });
 
     vi.unstubAllGlobals();

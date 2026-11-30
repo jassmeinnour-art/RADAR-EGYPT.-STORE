@@ -3616,14 +3616,13 @@ async function getMarketerSpApiSettingsServer(
         const rows = (await res.json()) as any[];
         if (Array.isArray(rows) && rows.length > 0) {
           const row = rows[0];
+          const rawDbSecret = String(row.client_secret_encrypted || row.client_secret || '').trim();
           const record: MarketerSpApiSettingsRecord = {
             userId: cleanUid,
             email: '',
             keyMode: row.key_mode === 'custom' ? 'custom' : 'shared',
             clientId: String(row.client_id || '').trim(),
-            encryptedClientSecret: row.client_secret
-              ? encryptServerLwaRefreshToken(String(row.client_secret))
-              : '',
+            encryptedClientSecret: rawDbSecret ? encryptServerLwaRefreshToken(rawDbSecret) : '',
             applicationId: String(row.application_id || '').trim(),
             marketplaceId: String(row.marketplace_id || 'ARBP9OOSHTCHU').trim(),
             iamArn: String(row.iam_arn || '').trim(),
@@ -3653,7 +3652,7 @@ async function saveMarketerSpApiSettingsServer(
     iamArn?: string;
     region?: string;
   }
-): Promise<MarketerSpApiSettingsRecord> {
+): Promise<{ record: MarketerSpApiSettingsRecord; savedToDatabase: boolean; databaseError?: string }> {
   const prev = await getMarketerSpApiSettingsServer(marketer.uid, marketer.accessToken);
   const keyMode: 'shared' | 'custom' = payload.keyMode === 'custom' ? 'custom' : 'shared';
   const rawSecret = String(payload.clientSecret || '').trim();
@@ -3681,6 +3680,9 @@ async function saveMarketerSpApiSettingsServer(
 
   marketerSpApiStore.set(marketer.uid, record);
 
+  let savedToDatabase = false;
+  let databaseError: string | undefined;
+
   const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
   if (
     supabaseUrl &&
@@ -3688,8 +3690,19 @@ async function saveMarketerSpApiSettingsServer(
     marketer.accessToken &&
     !marketer.accessToken.startsWith('local_')
   ) {
+    const baseRow = {
+      user_id: marketer.uid,
+      key_mode: record.keyMode,
+      client_id: record.clientId,
+      client_secret: record.encryptedClientSecret,
+      application_id: record.applicationId,
+      marketplace_id: record.marketplaceId,
+      iam_arn: record.iamArn,
+      region: record.region,
+      updated_at: record.updatedAt,
+    };
     try {
-      await fetch(`${supabaseUrl}/rest/v1/marketer_sp_api_settings?on_conflict=user_id`, {
+      let upsertRes = await fetch(`${supabaseUrl}/rest/v1/marketer_sp_api_settings?on_conflict=user_id`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${marketer.accessToken}`,
@@ -3698,23 +3711,35 @@ async function saveMarketerSpApiSettingsServer(
           Prefer: 'resolution=merge-duplicates,return=minimal',
         },
         body: JSON.stringify({
-          user_id: marketer.uid,
-          key_mode: record.keyMode,
-          client_id: record.clientId,
-          client_secret: record.encryptedClientSecret,
-          application_id: record.applicationId,
-          marketplace_id: record.marketplaceId,
-          iam_arn: record.iamArn,
-          region: record.region,
-          updated_at: record.updatedAt,
+          ...baseRow,
+          client_secret_encrypted: record.encryptedClientSecret,
         }),
       });
-    } catch {
-      // Non-fatal when running in local/in-memory mode
+      if (!upsertRes.ok && upsertRes.status === 400) {
+        // Retry with base columns in case DB uses legacy single-column migration
+        upsertRes = await fetch(`${supabaseUrl}/rest/v1/marketer_sp_api_settings?on_conflict=user_id`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${marketer.accessToken}`,
+            apikey: supabaseAnonKey,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify(baseRow),
+        });
+      }
+      if (upsertRes.ok) {
+        savedToDatabase = true;
+      } else {
+        const errTxt = await upsertRes.text().catch(() => '');
+        databaseError = errTxt || `HTTP ${upsertRes.status}`;
+      }
+    } catch (err: any) {
+      databaseError = String(err?.message || 'Supabase upsert failed');
     }
   }
 
-  return record;
+  return { record, savedToDatabase, ...(databaseError ? { databaseError } : {}) };
 }
 
 /**
@@ -4767,6 +4792,7 @@ app.get('/api/marketer/sp-api-settings', async (req, res) => {
   res.json({
     success: true,
     sharedAvailable: Boolean(sharedClientId && !sharedClientId.includes('your-amazon-')),
+    savedInDatabase: Boolean(record),
     settings: {
       userId: marketer.uid,
       email: marketer.email,
@@ -4788,10 +4814,33 @@ app.put('/api/marketer/sp-api-settings', async (req, res) => {
   if (!marketer) return;
 
   const body = req.body || {};
-  const record = await saveMarketerSpApiSettingsServer(marketer, {
-    keyMode: body.keyMode,
-    clientId: typeof body.clientId === 'string' ? body.clientId : '',
-    clientSecret: typeof body.clientSecret === 'string' ? body.clientSecret : '',
+  const requestedMode: 'shared' | 'custom' = body.keyMode === 'custom' ? 'custom' : 'shared';
+  const submittedClientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+  const submittedSecret = typeof body.clientSecret === 'string' ? body.clientSecret.trim() : '';
+
+  if (requestedMode === 'custom') {
+    const existing = await getMarketerSpApiSettingsServer(marketer.uid, marketer.accessToken);
+    if (!submittedClientId && !existing?.clientId) {
+      return res.status(400).json({
+        success: false,
+        error: 'missing_client_id',
+        message: 'يرجى إدخال Client ID لتطبيق Amazon SP-API الخاص بك.',
+      });
+    }
+    const isMaskedOrEmpty = !submittedSecret || submittedSecret.includes('••••');
+    if (isMaskedOrEmpty && !existing?.encryptedClientSecret) {
+      return res.status(400).json({
+        success: false,
+        error: 'missing_client_secret',
+        message: 'يرجى إدخال Client Secret لتطبيق Amazon SP-API الخاص بك.',
+      });
+    }
+  }
+
+  const { record, savedToDatabase, databaseError } = await saveMarketerSpApiSettingsServer(marketer, {
+    keyMode: requestedMode,
+    clientId: submittedClientId,
+    clientSecret: submittedSecret,
     applicationId: typeof body.applicationId === 'string' ? body.applicationId : '',
     marketplaceId: typeof body.marketplaceId === 'string' ? body.marketplaceId : '',
     iamArn: typeof body.iamArn === 'string' ? body.iamArn : '',
@@ -4804,10 +4853,12 @@ app.put('/api/marketer/sp-api-settings', async (req, res) => {
 
   res.json({
     success: true,
+    savedToDatabase,
+    ...(databaseError ? { databaseError } : {}),
     message:
       record.keyMode === 'shared'
         ? 'تم تفعيل مفاتيح التطبيق المشترك لحسابك بنجاح.'
-        : 'تم حفظ مفاتيح تطبيق Amazon SP-API الخاصة بحسابك وتشفيرها بنجاح.',
+        : 'تم حفظ مفاتيح تطبيق Amazon SP-API الخاصة بحسابك وتشفيرها وربطها بمعرف المسوق بنجاح.',
     settings: {
       userId: marketer.uid,
       email: marketer.email,
@@ -4820,6 +4871,66 @@ app.put('/api/marketer/sp-api-settings', async (req, res) => {
       iamArn: record.iamArn,
       region: record.region,
       updatedAt: record.updatedAt,
+    },
+  });
+});
+
+app.delete('/api/marketer/sp-api-settings', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const clearedRecord: MarketerSpApiSettingsRecord = {
+    userId: marketer.uid,
+    email: marketer.email,
+    keyMode: 'shared',
+    clientId: '',
+    encryptedClientSecret: '',
+    applicationId: '',
+    marketplaceId: AMAZON_SP_API_CONFIG.DEFAULT_MARKETPLACE_ID || 'ARBP9OOSHTCHU',
+    iamArn: '',
+    region: AMAZON_SP_API_CONFIG.DEFAULT_REGION || 'eu-west-1',
+    updatedAt: new Date().toISOString(),
+  };
+  marketerSpApiStore.set(marketer.uid, clearedRecord);
+
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
+  if (
+    supabaseUrl &&
+    supabaseAnonKey &&
+    marketer.accessToken &&
+    !marketer.accessToken.startsWith('local_')
+  ) {
+    try {
+      await fetch(
+        `${supabaseUrl}/rest/v1/marketer_sp_api_settings?user_id=eq.${encodeURIComponent(marketer.uid)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${marketer.accessToken}`,
+            apikey: supabaseAnonKey,
+          },
+        }
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  res.json({
+    success: true,
+    message: 'تم مسح المفاتيح الخاصة والعودة إلى مفاتيح التطبيق المشترك بنجاح.',
+    settings: {
+      userId: marketer.uid,
+      email: marketer.email,
+      keyMode: 'shared',
+      clientId: '',
+      hasClientSecret: false,
+      maskedClientSecret: '',
+      applicationId: '',
+      marketplaceId: clearedRecord.marketplaceId,
+      iamArn: '',
+      region: clearedRecord.region,
+      updatedAt: clearedRecord.updatedAt,
     },
   });
 });

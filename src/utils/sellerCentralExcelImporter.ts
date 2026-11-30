@@ -133,6 +133,10 @@ export interface AmazonSpApiCredentials {
   keyMode?: 'shared' | 'custom';
   clientId: string;
   clientSecret: string;
+  hasClientSecret?: boolean;
+  maskedClientSecret?: string;
+  userId?: string;
+  savedInDatabase?: boolean;
   applicationId?: string;
   marketplaceId?: string;
   iamArn?: string;
@@ -368,6 +372,10 @@ export function getAmazonSpApiSettings(): AmazonSpApiCredentials {
     keyMode: 'shared',
     clientId: '',
     clientSecret: '',
+    hasClientSecret: false,
+    maskedClientSecret: '',
+    userId: getActiveMarketerUid() || '',
+    savedInDatabase: false,
     applicationId: '',
     marketplaceId: DEFAULT_MARKETPLACE_ID,
     iamArn: '',
@@ -387,10 +395,11 @@ export function getAmazonSpApiSettings(): AmazonSpApiCredentials {
     const rawCachedClientId = String(parsed?.clientId || '').trim();
     const safeClientId = rawCachedClientId.includes('2815cbc0') ? '' : rawCachedClientId;
     const safeClientSecret = String(parsed?.clientSecret || '').trim();
+    const hasSecret = Boolean(parsed?.hasClientSecret || safeClientSecret);
     const resolvedMode: 'shared' | 'custom' =
       parsed?.keyMode === 'shared' || parsed?.keyMode === 'custom'
         ? parsed.keyMode
-        : safeClientId && safeClientSecret
+        : safeClientId && hasSecret
         ? 'custom'
         : 'shared';
     return {
@@ -399,6 +408,10 @@ export function getAmazonSpApiSettings(): AmazonSpApiCredentials {
       keyMode: resolvedMode,
       clientId: safeClientId,
       clientSecret: safeClientSecret,
+      hasClientSecret: hasSecret,
+      maskedClientSecret: String(parsed?.maskedClientSecret || '').trim(),
+      userId: String(parsed?.userId || getActiveMarketerUid() || '').trim(),
+      savedInDatabase: Boolean(parsed?.savedInDatabase),
       marketplaceId:
         String(parsed?.marketplaceId || DEFAULT_MARKETPLACE_ID).trim() || DEFAULT_MARKETPLACE_ID,
       iamArn: String(parsed?.iamArn || '').trim(),
@@ -923,7 +936,8 @@ export async function exchangeMerchantOAuthCodeForRefreshToken(params: {
   const resolvedTraderId = String(params.traderId || '').trim();
 
   const useCustomKeys =
-    settings.keyMode === 'custom' && Boolean(settings.clientId.trim() && settings.clientSecret.trim());
+    settings.keyMode === 'custom' &&
+    Boolean(settings.clientId.trim() && (settings.clientSecret.trim() || settings.hasClientSecret));
 
   // 1. Primary path: backend Express /api/amazon/sp-api/exchange-code (can use server Shared keys or Marketer Custom keys)
   try {
@@ -1047,28 +1061,45 @@ export function saveAmazonSpApiSettings(
   updates: Partial<AmazonSpApiCredentials>
 ): AmazonSpApiCredentials {
   const current = getAmazonSpApiSettings();
+  const activeUid = (updates.userId ?? getActiveMarketerUid() ?? current.userId ?? '').trim();
   const nextClientId = (updates.clientId ?? current.clientId).trim();
   const nextClientSecret = (updates.clientSecret ?? current.clientSecret).trim();
+  const nextHasClientSecret =
+    updates.hasClientSecret !== undefined
+      ? Boolean(updates.hasClientSecret || nextClientSecret)
+      : Boolean(nextClientSecret || current.hasClientSecret);
   const nextMode: 'shared' | 'custom' =
     updates.keyMode === 'shared' || updates.keyMode === 'custom'
       ? updates.keyMode
       : updates.clientId !== undefined || updates.clientSecret !== undefined
-      ? nextClientId && nextClientSecret
+      ? nextClientId && nextHasClientSecret
         ? 'custom'
         : current.keyMode || 'shared'
-      : current.keyMode || (nextClientId && nextClientSecret ? 'custom' : 'shared');
+      : current.keyMode || (nextClientId && nextHasClientSecret ? 'custom' : 'shared');
 
   const next: AmazonSpApiCredentials = {
     keyMode: nextMode,
     clientId: nextClientId,
     clientSecret: nextClientSecret,
+    hasClientSecret: nextHasClientSecret,
+    maskedClientSecret:
+      updates.maskedClientSecret !== undefined
+        ? String(updates.maskedClientSecret || '').trim()
+        : nextClientSecret
+        ? `••••${nextClientSecret.slice(-4)}`
+        : current.maskedClientSecret || '',
+    userId: activeUid,
+    savedInDatabase:
+      updates.savedInDatabase !== undefined
+        ? Boolean(updates.savedInDatabase)
+        : Boolean(current.savedInDatabase),
     applicationId: (updates.applicationId ?? current.applicationId ?? '').trim(),
     marketplaceId:
       (updates.marketplaceId ?? current.marketplaceId ?? DEFAULT_MARKETPLACE_ID).trim() ||
       DEFAULT_MARKETPLACE_ID,
     iamArn: (updates.iamArn ?? current.iamArn ?? '').trim(),
     region: (updates.region ?? current.region ?? 'eu-west-1').trim(),
-    updatedAt: new Date().toISOString(),
+    updatedAt: updates.updatedAt || new Date().toISOString(),
   };
 
   try {
@@ -1077,7 +1108,6 @@ export function saveAmazonSpApiSettings(
     // ignore storage quota errors
   }
 
-  const activeUid = getActiveMarketerUid();
   const dbClient =
     typeof (supabaseClient as any)?.from === 'function'
       ? supabaseClient
@@ -1088,12 +1118,11 @@ export function saveAmazonSpApiSettings(
   if (dbClient) {
     try {
       const targetTable = activeUid ? 'marketer_sp_api_settings' : 'settings';
-      const payload = activeUid
+      const payload: Record<string, any> = activeUid
         ? {
             user_id: activeUid,
             key_mode: next.keyMode,
             client_id: next.clientId,
-            client_secret: next.clientSecret,
             application_id: next.applicationId,
             marketplace_id: next.marketplaceId,
             region: next.region,
@@ -1103,14 +1132,20 @@ export function saveAmazonSpApiSettings(
         : {
             id: 'amazon_sp_api_settings',
             client_id: next.clientId,
-            client_secret: next.clientSecret,
             application_id: next.applicationId,
             marketplace_id: next.marketplaceId,
             region: next.region,
             iam_arn: next.iamArn,
             updated_at: next.updatedAt,
           };
-      const upsertRes = dbClient.from(targetTable).upsert(payload);
+
+      if (next.clientSecret || !next.hasClientSecret) {
+        payload.client_secret = next.clientSecret;
+      }
+
+      const upsertRes = activeUid
+        ? dbClient.from(targetTable).upsert(payload, { onConflict: 'user_id' })
+        : dbClient.from(targetTable).upsert(payload);
       if (upsertRes && typeof (upsertRes as any).then === 'function') {
         (upsertRes as PromiseLike<any>).then(() => {}, () => {});
       }
@@ -1137,9 +1172,211 @@ export function saveAmazonSpApiSettings(
   };
 }
 
+/**
+ * Awaited persistence of marketer-owned Amazon SP-API settings (Client ID/Secret)
+ * bound strictly to `user_id` via Express API + Supabase `marketer_sp_api_settings`.
+ */
+export async function persistMarketerSpApiSettings(
+  updates: Partial<AmazonSpApiCredentials> & { userId?: string }
+): Promise<{
+  success: boolean;
+  savedToDatabase: boolean;
+  userId: string;
+  settings: AmazonSpApiCredentials;
+  message: string;
+  error?: string;
+}> {
+  const activeUid = String(updates.userId || getActiveMarketerUid() || '').trim();
+  const localSaved = saveAmazonSpApiSettings({
+    ...updates,
+    userId: activeUid,
+  });
+
+  if (!activeUid) {
+    return {
+      success: false,
+      savedToDatabase: false,
+      userId: '',
+      settings: localSaved,
+      error: 'missing_user_id',
+      message: 'يرجى تسجيل الدخول بحساب المسوق أولاً لحفظ المفاتيح وربطها بحسابك.',
+    };
+  }
+
+  let savedToDatabase = false;
+  let serverSettings: any = null;
+  let serverMessage = '';
+  let shouldFallbackToSupabaseDirect = false;
+
+  if (typeof fetch === 'function') {
+    try {
+      const resp = await fetch('/api/marketer/sp-api-settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...getMarketerAuthHeaders(),
+        },
+        body: JSON.stringify({
+          keyMode: localSaved.keyMode || 'shared',
+          clientId: localSaved.clientId,
+          clientSecret: localSaved.clientSecret,
+          applicationId: localSaved.applicationId || '',
+          marketplaceId: localSaved.marketplaceId || DEFAULT_MARKETPLACE_ID,
+          iamArn: localSaved.iamArn || '',
+          region: localSaved.region || 'eu-west-1',
+        }),
+      });
+
+      const contentType = (resp.headers?.get?.('content-type') || '').toLowerCase();
+      const rawText = await resp.text();
+      let json: any = null;
+      try {
+        json = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        json = null;
+      }
+
+      if (resp.status === 404 || resp.status === 405 || (!json && !contentType.includes('application/json'))) {
+        shouldFallbackToSupabaseDirect = true;
+      } else if (!resp.ok || json?.success === false) {
+        return {
+          success: false,
+          savedToDatabase: false,
+          userId: activeUid,
+          settings: localSaved,
+          error: json?.error || `http_${resp.status}`,
+          message: String(json?.message || 'تعذر حفظ مفاتيح SP-API على الخادم.'),
+        };
+      } else if (json?.settings) {
+        serverSettings = json.settings;
+        savedToDatabase = Boolean(json.savedToDatabase !== false);
+        serverMessage = String(json.message || '');
+      }
+    } catch {
+      shouldFallbackToSupabaseDirect = true;
+    }
+  } else {
+    shouldFallbackToSupabaseDirect = true;
+  }
+
+  const dbClient =
+    typeof (supabaseClient as any)?.from === 'function'
+      ? supabaseClient
+      : typeof (supabase as any)?.from === 'function'
+      ? supabase
+      : null;
+
+  if ((!savedToDatabase || shouldFallbackToSupabaseDirect) && dbClient) {
+    try {
+      const upsertPayload: Record<string, any> = {
+        user_id: activeUid,
+        key_mode: localSaved.keyMode || 'shared',
+        client_id: localSaved.clientId,
+        application_id: localSaved.applicationId || '',
+        marketplace_id: localSaved.marketplaceId || DEFAULT_MARKETPLACE_ID,
+        iam_arn: localSaved.iamArn || '',
+        region: localSaved.region || 'eu-west-1',
+        updated_at: new Date().toISOString(),
+      };
+      if (localSaved.clientSecret || !localSaved.hasClientSecret) {
+        upsertPayload.client_secret = localSaved.clientSecret;
+      }
+
+      const { error } = await dbClient
+        .from('marketer_sp_api_settings')
+        .upsert(upsertPayload, { onConflict: 'user_id' });
+      if (!error) {
+        savedToDatabase = true;
+      }
+    } catch {
+      // keep result as-is
+    }
+  }
+
+  const merged = saveAmazonSpApiSettings({
+    ...localSaved,
+    userId: serverSettings?.userId || activeUid,
+    keyMode:
+      serverSettings?.keyMode === 'custom'
+        ? 'custom'
+        : serverSettings?.keyMode === 'shared'
+        ? 'shared'
+        : localSaved.keyMode,
+    clientId: serverSettings?.clientId ?? localSaved.clientId,
+    hasClientSecret:
+      serverSettings?.hasClientSecret !== undefined
+        ? Boolean(serverSettings.hasClientSecret)
+        : localSaved.hasClientSecret,
+    maskedClientSecret: serverSettings?.maskedClientSecret ?? localSaved.maskedClientSecret,
+    applicationId: serverSettings?.applicationId ?? localSaved.applicationId,
+    marketplaceId: serverSettings?.marketplaceId ?? localSaved.marketplaceId,
+    iamArn: serverSettings?.iamArn ?? localSaved.iamArn,
+    region: serverSettings?.region ?? localSaved.region,
+    updatedAt: serverSettings?.updatedAt || new Date().toISOString(),
+    savedInDatabase: savedToDatabase,
+  });
+
+  return {
+    success: true,
+    savedToDatabase,
+    userId: activeUid,
+    settings: merged,
+    message:
+      serverMessage ||
+      (merged.keyMode === 'shared'
+        ? 'تم تفعيل وحفظ وضع مفاتيح التطبيق المشترك (رادار) لحسابك بنجاح.'
+        : savedToDatabase
+        ? 'تم حفظ مفاتيح Amazon SP-API الخاصة بك في قاعدة البيانات وربطها بمعرف حسابك (user_id) بنجاح.'
+        : 'تم حفظ مفاتيح Amazon SP-API محلياً لحسابك بنجاح.'),
+  };
+}
+
+export async function resetMarketerSpApiSettings(userId?: string): Promise<AmazonSpApiCredentials> {
+  const activeUid = String(userId || getActiveMarketerUid() || '').trim();
+  if (activeUid && typeof fetch === 'function') {
+    try {
+      await fetch('/api/marketer/sp-api-settings', {
+        method: 'DELETE',
+        headers: {
+          Accept: 'application/json',
+          ...getMarketerAuthHeaders(),
+        },
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+  const dbClient =
+    typeof (supabaseClient as any)?.from === 'function'
+      ? supabaseClient
+      : typeof (supabase as any)?.from === 'function'
+      ? supabase
+      : null;
+  if (activeUid && dbClient) {
+    try {
+      await dbClient.from('marketer_sp_api_settings').delete().eq('user_id', activeUid);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return saveAmazonSpApiSettings({
+    userId: activeUid,
+    keyMode: 'shared',
+    clientId: '',
+    clientSecret: '',
+    hasClientSecret: false,
+    maskedClientSecret: '',
+    applicationId: '',
+    iamArn: '',
+    savedInDatabase: false,
+  });
+}
+
 export function isGlobalRadarKeysConfigured(creds?: AmazonSpApiCredentials): boolean {
   const settings = creds || getAmazonSpApiSettings();
-  return Boolean(settings.clientId.trim() && settings.clientSecret.trim());
+  return Boolean(settings.clientId.trim() && (settings.clientSecret.trim() || settings.hasClientSecret));
 }
 
 function getAnyConnectedTraderToken(): { sellerId: string; refreshToken: string } | null {
@@ -1170,7 +1407,11 @@ export function isAmazonSpApiConfigured(
   if (settings.refreshToken?.trim() || getAnyConnectedTraderToken()?.refreshToken) {
     return true;
   }
-  return Boolean(settings.clientId.trim() && settings.clientSecret.trim() && getAnyConnectedTraderToken()?.refreshToken);
+  return Boolean(
+    settings.clientId.trim() &&
+      (settings.clientSecret.trim() || settings.hasClientSecret) &&
+      getAnyConnectedTraderToken()?.refreshToken
+  );
 }
 
 const SUPPORTED_EXTS = ['.txt', '.csv', '.tsv', '.xlsx', '.xls'];
@@ -3169,7 +3410,8 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
   );
 
   const useCustomKeys =
-    settings.keyMode === 'custom' && Boolean(settings.clientId.trim() && settings.clientSecret.trim());
+    settings.keyMode === 'custom' &&
+    Boolean(settings.clientId.trim() && (settings.clientSecret.trim() || settings.hasClientSecret));
 
   // 1. Primary path: Express backend SP-API real pull endpoint (/api/amazon/sp-api/pull-products)
   // Exchanges Refresh Token at https://api.amazon.com/auth/o2/token, then calls
@@ -3301,9 +3543,11 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
       const { data, error } = await supabaseClient.functions.invoke('amazon-sp-api-sync', {
         body: {
           refreshToken: resolvedRefreshToken,
-          clientId: settings.clientId.trim(),
-          clientSecret: settings.clientSecret.trim(),
-          applicationId: (settings.applicationId || '').trim(),
+          keyMode: useCustomKeys ? 'custom' : 'shared',
+          userId: getActiveMarketerUid() || settings.userId || '',
+          clientId: useCustomKeys ? settings.clientId.trim() : '',
+          clientSecret: useCustomKeys ? settings.clientSecret.trim() : '',
+          applicationId: useCustomKeys ? (settings.applicationId || '').trim() : '',
           sellerId: resolvedSellerId,
           marketplaceId: settings.marketplaceId || DEFAULT_MARKETPLACE_ID,
           region: settings.region || 'eu-west-1',
@@ -3560,7 +3804,8 @@ export async function syncCompetitorPricesAfterImport(
     traderCredOverride?.sellerId || traderConn.sellerId || fallbackConn?.sellerId || DEFAULT_TRADER_ID
   ).trim();
   const useCustomKeys =
-    settings.keyMode === 'custom' && Boolean(settings.clientId.trim() && settings.clientSecret.trim());
+    settings.keyMode === 'custom' &&
+    Boolean(settings.clientId.trim() && (settings.clientSecret.trim() || settings.hasClientSecret));
   const spApiConfigured = Boolean(
     resolvedRefreshToken && (settings.keyMode === 'shared' || useCustomKeys)
   );

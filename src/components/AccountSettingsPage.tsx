@@ -27,6 +27,8 @@ import {
   Copy,
   Mail,
   BadgeCheck,
+  Database,
+  Trash2,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { usePerformanceMode } from '../context/PerformanceModeContext';
@@ -43,6 +45,8 @@ import {
   getMarketerAuthHeaders,
   invokeAmazonSpApiSyncEdgeFunction,
   isAmazonSpApiConfigured,
+  persistMarketerSpApiSettings,
+  resetMarketerSpApiSettings,
   sanitizeProductPullError,
   saveAmazonSpApiSettings,
   syncCompetitorPricesAfterImport,
@@ -145,12 +149,17 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   const [spApiCreds, setSpApiCreds] = useState(() => getAmazonSpApiSettings());
   const [showSpApiSecrets, setShowSpApiSecrets] = useState(false);
   const [isSavingSpApi, setIsSavingSpApi] = useState(false);
+  const [isResettingSpApi, setIsResettingSpApi] = useState(false);
   const [isSyncingSpApi, setIsSyncingSpApi] = useState(false);
   const [isFetchingCompetitors, setIsFetchingCompetitors] = useState(false);
   const [spApiFeedback, setSpApiFeedback] = useState<string | null>(null);
+  const [spApiFeedbackTone, setSpApiFeedbackTone] = useState<'info' | 'success' | 'error'>('info');
   const [sharedAppAvailable, setSharedAppAvailable] = useState<boolean>(false);
   const [sharedClientIdHint, setSharedClientIdHint] = useState<string>('');
   const [hasSavedCustomSecret, setHasSavedCustomSecret] = useState<boolean>(false);
+  const [maskedSavedSecret, setMaskedSavedSecret] = useState<string>('');
+  const [savedInDatabase, setSavedInDatabase] = useState<boolean>(false);
+  const [lastDbSavedAt, setLastDbSavedAt] = useState<string | null>(null);
 
   // Full app wipe state
   const [showWipeModal, setShowWipeModal] = useState(false);
@@ -215,16 +224,29 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
         .then((data) => {
           if (!active || !data?.settings) return;
           const s = data.settings;
-          setHasSavedCustomSecret(Boolean(s.hasClientSecret));
-          setSpApiCreds((prev) => ({
-            ...prev,
-            keyMode: s.keyMode === 'custom' ? 'custom' : s.keyMode === 'shared' ? 'shared' : prev.keyMode || 'shared',
-            clientId: s.clientId || prev.clientId || '',
-            applicationId: s.applicationId || prev.applicationId || '',
-            marketplaceId: s.marketplaceId || prev.marketplaceId || DEFAULT_MARKETPLACE_ID,
-            iamArn: s.iamArn || prev.iamArn || '',
-            region: s.region || prev.region || 'eu-west-1',
-          }));
+          const hasSecret = Boolean(s.hasClientSecret);
+          const dbSaved = Boolean(data.savedInDatabase || s.clientId || hasSecret);
+          setHasSavedCustomSecret(hasSecret);
+          setMaskedSavedSecret(String(s.maskedClientSecret || ''));
+          setSavedInDatabase(dbSaved);
+          setLastDbSavedAt(s.updatedAt || null);
+          setSpApiCreds((prev) => {
+            const nextCreds = saveAmazonSpApiSettings({
+              ...prev,
+              userId: user.uid,
+              keyMode: s.keyMode === 'custom' ? 'custom' : s.keyMode === 'shared' ? 'shared' : prev.keyMode || 'shared',
+              clientId: s.clientId || prev.clientId || '',
+              hasClientSecret: hasSecret || Boolean(prev.clientSecret),
+              maskedClientSecret: String(s.maskedClientSecret || prev.maskedClientSecret || ''),
+              applicationId: s.applicationId || prev.applicationId || '',
+              marketplaceId: s.marketplaceId || prev.marketplaceId || DEFAULT_MARKETPLACE_ID,
+              iamArn: s.iamArn || prev.iamArn || '',
+              region: s.region || prev.region || 'eu-west-1',
+              savedInDatabase: dbSaved,
+              updatedAt: s.updatedAt || prev.updatedAt,
+            });
+            return nextCreds;
+          });
         })
         .catch(() => {});
     }
@@ -411,57 +433,67 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   };
 
   const handleSaveSpApiCreds = async () => {
-    if (spApiCreds.keyMode === 'custom' && !spApiCreds.clientId.trim()) {
-      const msg = 'يرجى إدخال Client ID لتطبيقك الخاص أو اختيار استخدام مفاتيح التطبيق المشترك.';
-      setSpApiFeedback(msg);
-      onShowToast?.(msg);
-      return;
+    if (spApiCreds.keyMode === 'custom') {
+      if (!spApiCreds.clientId.trim()) {
+        const msg = 'يرجى إدخال Client ID لتطبيقك الخاص أو اختيار استخدام مفاتيح التطبيق المشترك.';
+        setSpApiFeedbackTone('error');
+        setSpApiFeedback(msg);
+        onShowToast?.(msg);
+        return;
+      }
+      if (!spApiCreds.clientSecret.trim() && !hasSavedCustomSecret) {
+        const msg = 'يرجى إدخال Client Secret لتطبيق Amazon SP-API الخاص بك ثم الحفظ.';
+        setSpApiFeedbackTone('error');
+        setSpApiFeedback(msg);
+        onShowToast?.(msg);
+        return;
+      }
     }
 
     setIsSavingSpApi(true);
     try {
-      const saved = saveAmazonSpApiSettings(spApiCreds);
-      setSpApiCreds(saved);
+      const result = await persistMarketerSpApiSettings({
+        ...spApiCreds,
+        userId: user?.uid || profile?.uid || '',
+        hasClientSecret: Boolean(spApiCreds.clientSecret.trim() || hasSavedCustomSecret),
+      });
 
-      if (user?.uid && typeof fetch === 'function') {
-        try {
-          const resp = await fetch('/api/marketer/sp-api-settings', {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-              ...getMarketerAuthHeaders(),
-            },
-            body: JSON.stringify({
-              keyMode: saved.keyMode || 'shared',
-              clientId: saved.clientId,
-              clientSecret: saved.clientSecret,
-              applicationId: saved.applicationId || '',
-              marketplaceId: saved.marketplaceId || DEFAULT_MARKETPLACE_ID,
-              iamArn: saved.iamArn || '',
-              region: saved.region || 'eu-west-1',
-            }),
-          });
-          if (resp.ok) {
-            const json = await resp.json().catch(() => null);
-            if (json?.settings?.hasClientSecret) {
-              setHasSavedCustomSecret(true);
-            }
-          }
-        } catch {
-          // non-blocking local fallback already persisted
-        }
+      setSpApiCreds(result.settings);
+      if (result.settings.hasClientSecret) {
+        setHasSavedCustomSecret(true);
+      }
+      if (result.settings.maskedClientSecret) {
+        setMaskedSavedSecret(result.settings.maskedClientSecret);
+      }
+      if (result.savedToDatabase) {
+        setSavedInDatabase(true);
+        setLastDbSavedAt(result.settings.updatedAt || new Date().toISOString());
       }
 
-      const msg =
-        saved.keyMode === 'shared'
-          ? 'تم تفعيل وحفظ وضع مفاتيح التطبيق المشترك (رادار) لحسابك بنجاح.'
-          : 'تم حفظ مفاتيح تطبيق Amazon SP-API الخاصة بك بنجاح.';
-      setSpApiFeedback(msg);
-      setStatusMessage(msg);
-      onShowToast?.(msg);
+      setSpApiFeedbackTone(result.success ? 'success' : 'error');
+      setSpApiFeedback(result.message);
+      setStatusMessage(result.message);
+      onShowToast?.(result.message);
     } finally {
       setIsSavingSpApi(false);
+    }
+  };
+
+  const handleResetCustomSpApiCreds = async () => {
+    setIsResettingSpApi(true);
+    try {
+      const cleared = await resetMarketerSpApiSettings(user?.uid || profile?.uid || '');
+      setSpApiCreds(cleared);
+      setHasSavedCustomSecret(false);
+      setMaskedSavedSecret('');
+      setSavedInDatabase(false);
+      setLastDbSavedAt(null);
+      const msg = 'تم مسح المفاتيح الخاصة من حسابك والعودة إلى التطبيق المشترك لرادار.';
+      setSpApiFeedbackTone('info');
+      setSpApiFeedback(msg);
+      onShowToast?.(msg);
+    } finally {
+      setIsResettingSpApi(false);
     }
   };
 
@@ -1180,21 +1212,22 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
       {/* Amazon SP-API Settings Section (Marketer Custom Keys or Shared Platform Keys) */}
       <div
         aria-label="إعدادات ربط أمازون SP-API"
+        data-testid="marketer-sp-api-panel"
         className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div className="space-y-1">
             <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
               <Key className="w-5 h-5 text-amber-400" />
-              <span>ربط أمازون SP-API الرسمي (تطبيقك الخاص أو التطبيق المشترك)</span>
+              <span>مفاتيح Amazon SP-API الخاصة بالمسوق (تطبيقك الخاص أو التطبيق المشترك)</span>
             </h2>
             <p className="text-xs text-slate-400">
-              اختر استخدام مفاتيح تطبيق رادار المشترك أو أدخل مفاتيح تطبيقك الخاص (Client ID و Client Secret و Application ID) للسحب المباشر من أمازون.
+              أدخل مفاتيح تطبيق Amazon SP-API الخاصة بك (Client ID و Client Secret) ليتم حفظها في قاعدة البيانات وربطها مباشرة بمعرف حسابك (user_id) لضمان استخدامها تلقائياً عند المزامنة وسحب المنتجات.
             </p>
           </div>
           <span
-            className={`text-xs font-black ${
-              !isCustomKeyMode || isAmazonSpApiConfigured(spApiCreds)
+            className={`text-xs font-black shrink-0 ${
+              !isCustomKeyMode || isAmazonSpApiConfigured(spApiCreds) || (spApiCreds.clientId.trim() && hasSavedCustomSecret)
                 ? 'text-emerald-400'
                 : 'text-amber-400'
             }`}
@@ -1207,6 +1240,46 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
           </span>
         </div>
 
+        {/* User ID & Database Binding Verification Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-950/90 border border-slate-800">
+          <div className="flex items-center gap-2.5 text-xs">
+            <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
+            <div className="min-w-0">
+              <span className="text-slate-400 block text-[11px]">مربوطة بمعرف المسوق (user_id):</span>
+              <code
+                data-testid="sp-api-bound-user-id"
+                dir="ltr"
+                className="font-mono font-bold text-sky-300 text-[11px] truncate block"
+              >
+                {marketerUid}
+              </code>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 text-xs">
+            <Database className={`w-4 h-4 shrink-0 ${savedInDatabase ? 'text-emerald-400' : 'text-amber-400'}`} />
+            <div className="min-w-0">
+              <span className="text-slate-400 block text-[11px]">حالة الحفظ في قاعدة البيانات:</span>
+              <span
+                data-testid="sp-api-db-status"
+                className={`font-bold text-[11px] ${savedInDatabase ? 'text-emerald-400' : 'text-amber-300'}`}
+              >
+                {savedInDatabase
+                  ? `محفوظة ومشفرة في قاعدة البيانات لـ ${marketerUid.slice(0, 12)}... ✓`
+                  : isCustomKeyMode
+                  ? 'غير محفوظة بعد — أدخل Client ID و Client Secret واضغط حفظ'
+                  : 'وضع التطبيق المشترك نشط (اضغط حفظ لتثبيته في قاعدة البيانات)'}
+              </span>
+              {lastDbSavedAt && (
+                <span className="block text-[10px] text-slate-500 font-mono" dir="ltr">
+                  Updated: {new Date(lastDbSavedAt).toLocaleString('en-GB')}
+                  {maskedSavedSecret ? ` · Secret: ${maskedSavedSecret}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
         {/* Key Source Mode Switcher */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="مصدر مفاتيح Amazon SP-API">
           <button
@@ -1217,7 +1290,8 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
             onClick={() => {
               const updated = saveAmazonSpApiSettings({ ...spApiCreds, keyMode: 'shared' });
               setSpApiCreds(updated);
-              setSpApiFeedback('تم التبديل إلى مفاتيح التطبيق المشترك لرادار.');
+              setSpApiFeedbackTone('info');
+              setSpApiFeedback('تم التبديل إلى مفاتيح التطبيق المشترك لرادار (اضغط حفظ لتأكيد التغيير في قاعدة البيانات).');
             }}
             className={`p-4 rounded-xl border text-right transition-all cursor-pointer flex flex-col gap-1.5 ${
               !isCustomKeyMode
@@ -1243,7 +1317,8 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
             onClick={() => {
               const updated = saveAmazonSpApiSettings({ ...spApiCreds, keyMode: 'custom' });
               setSpApiCreds(updated);
-              setSpApiFeedback('تم اختيار مفاتيح التطبيق الخاص بك — أدخل Client ID و Client Secret و Application ID ثم احفظ.');
+              setSpApiFeedbackTone('info');
+              setSpApiFeedback('تم اختيار مفاتيح التطبيق الخاص بك — أدخل Client ID و Client Secret ثم احفظ في قاعدة البيانات.');
             }}
             className={`p-4 rounded-xl border text-right transition-all cursor-pointer flex flex-col gap-1.5 ${
               isCustomKeyMode
@@ -1252,11 +1327,11 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
             }`}
           >
             <span className="text-xs font-black flex items-center justify-between">
-              <span>استخدام مفاتيح التطبيق الخاص بي</span>
+              <span>استخدام مفاتيح التطبيق الخاص بي (مرتبطة بحسابي)</span>
               {isCustomKeyMode && <Check className="w-4 h-4 text-amber-400" />}
             </span>
             <span className="text-[11px] text-slate-400 leading-relaxed">
-              أدخل Client ID و Client Secret و Application ID الخاصة بتطبيق SP-API المسجل باسمك.
+              أدخل Client ID و Client Secret و Application ID الخاصة بتطبيق SP-API المسجل باسمك ليتم استخدامها حصراً في مزامنة تجارك.
             </span>
           </button>
         </div>
@@ -1282,126 +1357,175 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
           <div className="text-[11px] font-bold text-amber-200/80">
             {!isCustomKeyMode
               ? `الوضع النشط: التطبيق المشترك لرادار ${sharedAppAvailable ? '(جاهز على الخادم ✓)' : '— في انتظار ضبط متغيرات الخادم أو اختر مفاتيحك الخاصة'}`
-              : 'الوضع النشط: استخدام مفاتيح تطبيق Amazon SP-API الخاص بحسابك'}
+              : 'الوضع النشط: استخدام مفاتيح تطبيق Amazon SP-API الخاصة بحسابك عند كل عملية مزامنة'}
           </div>
         </div>
 
-        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${!isCustomKeyMode ? 'opacity-75' : ''}`}>
-          <div>
-            <label
-              htmlFor="sp-api-client-id"
-              className="block text-xs font-bold text-slate-300 mb-1.5"
-            >
-              Client ID
-            </label>
-            <input
-              id="sp-api-client-id"
-              type="text"
-              dir="ltr"
-              value={spApiCreds.clientId}
-              onChange={(e) =>
-                setSpApiCreds((prev) => ({ ...prev, clientId: e.target.value }))
-              }
-              placeholder="amzn1.application-oa2-client..."
-              className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="sp-api-client-secret"
-              className="block text-xs font-bold text-slate-300 mb-1.5"
-            >
-              Client Secret
-            </label>
-            <div className="relative">
-              <input
-                id="sp-api-client-secret"
-                type={showSpApiSecrets ? 'text' : 'password'}
-                dir="ltr"
-                value={spApiCreds.clientSecret}
-                onChange={(e) =>
-                  setSpApiCreds((prev) => ({ ...prev, clientSecret: e.target.value }))
-                }
-                placeholder={hasSavedCustomSecret ? '•••••••• (محفوظ على الخادم)' : 'amzn1.oa2-cs.v1...'}
-                className="w-full h-10 pl-10 pr-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
-              />
+        {/* Dedicated Marketer Custom Credentials Card */}
+        <div
+          data-testid="sp-api-custom-credentials-box"
+          className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-all ${
+            isCustomKeyMode
+              ? 'bg-slate-950/80 border-amber-500/40'
+              : 'bg-slate-950/50 border-slate-800 opacity-80'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-black text-amber-300">
+              بيانات اعتماد LWA / Amazon SP-API الخاصة بالمسوق
+            </span>
+            {(spApiCreds.clientId || hasSavedCustomSecret) && (
               <button
                 type="button"
-                onClick={() => setShowSpApiSecrets((s) => !s)}
-                aria-label="إظهار أو إخفاء المفاتيح"
-                className="absolute left-3 top-2.5 text-slate-400 hover:text-white cursor-pointer"
+                data-testid="sp-api-reset-custom-btn"
+                disabled={isResettingSpApi}
+                onClick={handleResetCustomSpApiCreds}
+                className="text-[11px] font-bold text-rose-300 hover:text-rose-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                {showSpApiSecrets ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isResettingSpApi ? 'جاري المسح...' : 'مسح المفاتيح الخاصة'}</span>
               </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="sp-api-client-id"
+                className="block text-xs font-bold text-slate-300 mb-1.5"
+              >
+                Client ID
+              </label>
+              <input
+                id="sp-api-client-id"
+                type="text"
+                dir="ltr"
+                value={spApiCreds.clientId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSpApiCreds((prev) => ({
+                    ...prev,
+                    clientId: val,
+                    keyMode: val.trim() ? 'custom' : prev.keyMode,
+                  }));
+                }}
+                placeholder="amzn1.application-oa2-client..."
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
+              />
             </div>
-          </div>
 
-          <div>
-            <label
-              htmlFor="sp-api-application-id"
-              className="block text-xs font-bold text-slate-300 mb-1.5"
-            >
-              Application ID
-            </label>
-            <input
-              id="sp-api-application-id"
-              type="text"
-              dir="ltr"
-              value={spApiCreds.applicationId || ''}
-              onChange={(e) =>
-                setSpApiCreds((prev) => ({ ...prev, applicationId: e.target.value }))
-              }
-              placeholder="amzn1.sp.solution..."
-              className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
-            />
-          </div>
+            <div>
+              <label
+                htmlFor="sp-api-client-secret"
+                className="block text-xs font-bold text-slate-300 mb-1.5"
+              >
+                Client Secret
+              </label>
+              <div className="relative">
+                <input
+                  id="sp-api-client-secret"
+                  type={showSpApiSecrets ? 'text' : 'password'}
+                  dir="ltr"
+                  value={spApiCreds.clientSecret}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSpApiCreds((prev) => ({
+                      ...prev,
+                      clientSecret: val,
+                      keyMode: val.trim() ? 'custom' : prev.keyMode,
+                    }));
+                  }}
+                  placeholder={
+                    hasSavedCustomSecret
+                      ? `${maskedSavedSecret || '••••••••'} (محفوظ ومشفر في قاعدة البيانات)`
+                      : 'amzn1.oa2-cs.v1...'
+                  }
+                  className="w-full h-10 pl-10 pr-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowSpApiSecrets((s) => !s)}
+                  aria-label="إظهار أو إخفاء المفاتيح"
+                  className="absolute left-3 top-2.5 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {showSpApiSecrets ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
 
-          <div>
-            <label
-              htmlFor="sp-api-marketplace-id"
-              className="block text-xs font-bold text-slate-300 mb-1.5"
-            >
-              Marketplace ID
-            </label>
-            <input
-              id="sp-api-marketplace-id"
-              type="text"
-              dir="ltr"
-              value={spApiCreds.marketplaceId || DEFAULT_MARKETPLACE_ID}
-              onChange={(e) =>
-                setSpApiCreds((prev) => ({ ...prev, marketplaceId: e.target.value }))
-              }
-              placeholder={DEFAULT_MARKETPLACE_ID}
-              className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
-            />
-          </div>
+            <div>
+              <label
+                htmlFor="sp-api-application-id"
+                className="block text-xs font-bold text-slate-300 mb-1.5"
+              >
+                Application ID
+              </label>
+              <input
+                id="sp-api-application-id"
+                type="text"
+                dir="ltr"
+                value={spApiCreds.applicationId || ''}
+                onChange={(e) =>
+                  setSpApiCreds((prev) => ({ ...prev, applicationId: e.target.value }))
+                }
+                placeholder="amzn1.sp.solution..."
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
+              />
+            </div>
 
-          <div className="sm:col-span-2">
-            <label
-              htmlFor="sp-api-iam-arn"
-              className="block text-xs font-bold text-slate-300 mb-1.5"
-            >
-              IAM ARN
-            </label>
-            <input
-              id="sp-api-iam-arn"
-              type="text"
-              dir="ltr"
-              value={spApiCreds.iamArn || ''}
-              onChange={(e) =>
-                setSpApiCreds((prev) => ({ ...prev, iamArn: e.target.value }))
-              }
-              placeholder="arn:aws:iam::..."
-              className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
-            />
+            <div>
+              <label
+                htmlFor="sp-api-marketplace-id"
+                className="block text-xs font-bold text-slate-300 mb-1.5"
+              >
+                Marketplace ID
+              </label>
+              <input
+                id="sp-api-marketplace-id"
+                type="text"
+                dir="ltr"
+                value={spApiCreds.marketplaceId || DEFAULT_MARKETPLACE_ID}
+                onChange={(e) =>
+                  setSpApiCreds((prev) => ({ ...prev, marketplaceId: e.target.value }))
+                }
+                placeholder={DEFAULT_MARKETPLACE_ID}
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="sp-api-iam-arn"
+                className="block text-xs font-bold text-slate-300 mb-1.5"
+              >
+                IAM ARN
+              </label>
+              <input
+                id="sp-api-iam-arn"
+                type="text"
+                dir="ltr"
+                value={spApiCreds.iamArn || ''}
+                onChange={(e) =>
+                  setSpApiCreds((prev) => ({ ...prev, iamArn: e.target.value }))
+                }
+                placeholder="arn:aws:iam::..."
+                className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
+              />
+            </div>
           </div>
         </div>
 
         {spApiFeedback && (
           <div
             role="status"
-            className="p-3 rounded-xl bg-slate-950 border border-amber-500/40 text-xs font-bold text-amber-200"
+            data-testid="sp-api-feedback-banner"
+            className={`p-3 rounded-xl bg-slate-950 border text-xs font-bold ${
+              spApiFeedbackTone === 'error'
+                ? 'border-rose-500/50 text-rose-200'
+                : spApiFeedbackTone === 'success'
+                ? 'border-emerald-500/50 text-emerald-200'
+                : 'border-amber-500/40 text-amber-200'
+            }`}
           >
             {spApiFeedback}
           </div>

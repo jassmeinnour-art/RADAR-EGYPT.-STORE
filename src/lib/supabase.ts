@@ -2414,12 +2414,16 @@ CREATE TABLE IF NOT EXISTS public.marketer_sp_api_settings (
   key_mode TEXT NOT NULL DEFAULT 'shared',
   client_id TEXT,
   client_secret TEXT,
+  client_secret_encrypted TEXT,
   application_id TEXT,
   marketplace_id TEXT DEFAULT 'ARBP9OOSHTCHU',
   iam_arn TEXT,
   region TEXT DEFAULT 'eu-west-1',
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS client_secret TEXT DEFAULT '';
+ALTER TABLE public.marketer_sp_api_settings ADD COLUMN IF NOT EXISTS client_secret_encrypted TEXT DEFAULT '';
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.marketer_sp_api_settings TO authenticated;
 
 DO $$
 DECLARE

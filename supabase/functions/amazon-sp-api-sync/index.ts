@@ -305,7 +305,23 @@ Deno.serve(async (req: Request) => {
 
     let s: Record<string, any> = {};
     let dbTrader: Record<string, any> | null = null;
+    let marketerSettings: Record<string, any> | null = null;
+    let callerUid = String(b.userId || b.user_id || req.headers.get('x-user-id') || '').trim();
     if (supabaseAdmin) {
+      const authHeader = String(req.headers.get('authorization') || '').trim();
+      const jwtMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+      const jwt = jwtMatch ? jwtMatch[1].trim() : '';
+      if (jwt && !jwt.startsWith('local_')) {
+        try {
+          const { data: authData } = await supabaseAdmin.auth.getUser(jwt);
+          if (authData?.user?.id) {
+            callerUid = authData.user.id;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
       try {
         const { data: primaryRow } = await supabaseAdmin
           .from('settings')
@@ -343,60 +359,150 @@ Deno.serve(async (req: Request) => {
           // non-fatal
         }
       }
+
+      const resolvedUid = callerUid || String(dbTrader?.user_id || '').trim();
+      if (resolvedUid) {
+        try {
+          const { data: mRow } = await supabaseAdmin
+            .from('marketer_sp_api_settings')
+            .select('*')
+            .eq('user_id', resolvedUid)
+            .maybeSingle();
+          if (mRow) {
+            marketerSettings = mRow;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
     }
 
-    const clientId = pickFirstNonEmpty(
-      s.client_id,
-      s.clientId,
-      s.CLIENT_ID,
-      s.amazon_client_id,
-      s.AMAZON_CLIENT_ID,
-      s.sp_api_client_id,
-      s.SP_API_CLIENT_ID,
-      s.lwa_client_id,
-      s.LWA_CLIENT_ID,
-      b.clientId,
-      b.client_id,
-      Deno.env.get('AMAZON_CLIENT_ID'),
-      Deno.env.get('CLIENT_ID'),
-      Deno.env.get('SP_API_CLIENT_ID'),
-      Deno.env.get('LWA_CLIENT_ID')
-    );
+    const effectiveKeyMode =
+      b.keyMode === 'custom'
+        ? 'custom'
+        : b.keyMode === 'shared'
+        ? 'shared'
+        : marketerSettings?.key_mode === 'custom'
+        ? 'custom'
+        : 'shared';
 
-    const clientSecret = pickFirstNonEmpty(
-      s.client_secret,
-      s.clientSecret,
-      s.CLIENT_SECRET,
-      s.amazon_client_secret,
-      s.AMAZON_CLIENT_SECRET,
-      s.sp_api_client_secret,
-      s.SP_API_CLIENT_SECRET,
-      s.lwa_client_secret,
-      s.LWA_CLIENT_SECRET,
-      b.clientSecret,
-      b.client_secret,
-      Deno.env.get('AMAZON_CLIENT_SECRET'),
-      Deno.env.get('CLIENT_SECRET'),
-      Deno.env.get('SP_API_CLIENT_SECRET'),
-      Deno.env.get('LWA_CLIENT_SECRET')
+    const mSecretRaw = pickFirstNonEmpty(
+      marketerSettings?.client_secret,
+      marketerSettings?.client_secret_encrypted
     );
+    const usableMarketerSecret = mSecretRaw.startsWith('ENC_LWA_V1:') ? '' : mSecretRaw;
 
-    const applicationId = pickFirstNonEmpty(
-      s.application_id,
-      s.applicationId,
-      s.app_id,
-      s.appId,
-      s.AMAZON_APP_ID,
-      s.APP_ID,
-      s.APPLICATION_ID,
-      b.applicationId,
-      b.appId,
-      Deno.env.get('AMAZON_APP_ID'),
-      Deno.env.get('AMAZON_APPLICATION_ID'),
-      Deno.env.get('APP_ID'),
-      Deno.env.get('APPLICATION_ID'),
-      Deno.env.get('SP_API_APP_ID')
-    );
+    const clientId =
+      effectiveKeyMode === 'custom'
+        ? pickFirstNonEmpty(
+            b.clientId,
+            b.client_id,
+            marketerSettings?.client_id,
+            s.client_id,
+            s.clientId,
+            s.CLIENT_ID,
+            s.amazon_client_id,
+            s.AMAZON_CLIENT_ID,
+            s.sp_api_client_id,
+            s.SP_API_CLIENT_ID,
+            s.lwa_client_id,
+            s.LWA_CLIENT_ID,
+            Deno.env.get('AMAZON_CLIENT_ID'),
+            Deno.env.get('CLIENT_ID'),
+            Deno.env.get('SP_API_CLIENT_ID'),
+            Deno.env.get('LWA_CLIENT_ID')
+          )
+        : pickFirstNonEmpty(
+            s.client_id,
+            s.clientId,
+            s.CLIENT_ID,
+            s.amazon_client_id,
+            s.AMAZON_CLIENT_ID,
+            s.sp_api_client_id,
+            s.SP_API_CLIENT_ID,
+            s.lwa_client_id,
+            s.LWA_CLIENT_ID,
+            Deno.env.get('AMAZON_CLIENT_ID'),
+            Deno.env.get('CLIENT_ID'),
+            Deno.env.get('SP_API_CLIENT_ID'),
+            Deno.env.get('LWA_CLIENT_ID'),
+            b.clientId,
+            b.client_id
+          );
+
+    const clientSecret =
+      effectiveKeyMode === 'custom'
+        ? pickFirstNonEmpty(
+            b.clientSecret,
+            b.client_secret,
+            usableMarketerSecret,
+            s.client_secret,
+            s.clientSecret,
+            s.CLIENT_SECRET,
+            s.amazon_client_secret,
+            s.AMAZON_CLIENT_SECRET,
+            s.sp_api_client_secret,
+            s.SP_API_CLIENT_SECRET,
+            s.lwa_client_secret,
+            s.LWA_CLIENT_SECRET,
+            Deno.env.get('AMAZON_CLIENT_SECRET'),
+            Deno.env.get('CLIENT_SECRET'),
+            Deno.env.get('SP_API_CLIENT_SECRET'),
+            Deno.env.get('LWA_CLIENT_SECRET')
+          )
+        : pickFirstNonEmpty(
+            s.client_secret,
+            s.clientSecret,
+            s.CLIENT_SECRET,
+            s.amazon_client_secret,
+            s.AMAZON_CLIENT_SECRET,
+            s.sp_api_client_secret,
+            s.SP_API_CLIENT_SECRET,
+            s.lwa_client_secret,
+            s.LWA_CLIENT_SECRET,
+            Deno.env.get('AMAZON_CLIENT_SECRET'),
+            Deno.env.get('CLIENT_SECRET'),
+            Deno.env.get('SP_API_CLIENT_SECRET'),
+            Deno.env.get('LWA_CLIENT_SECRET'),
+            b.clientSecret,
+            b.client_secret
+          );
+
+    const applicationId =
+      effectiveKeyMode === 'custom'
+        ? pickFirstNonEmpty(
+            b.applicationId,
+            b.appId,
+            marketerSettings?.application_id,
+            s.application_id,
+            s.applicationId,
+            s.app_id,
+            s.appId,
+            s.AMAZON_APP_ID,
+            s.APP_ID,
+            s.APPLICATION_ID,
+            Deno.env.get('AMAZON_APP_ID'),
+            Deno.env.get('AMAZON_APPLICATION_ID'),
+            Deno.env.get('APP_ID'),
+            Deno.env.get('APPLICATION_ID'),
+            Deno.env.get('SP_API_APP_ID')
+          )
+        : pickFirstNonEmpty(
+            s.application_id,
+            s.applicationId,
+            s.app_id,
+            s.appId,
+            s.AMAZON_APP_ID,
+            s.APP_ID,
+            s.APPLICATION_ID,
+            Deno.env.get('AMAZON_APP_ID'),
+            Deno.env.get('AMAZON_APPLICATION_ID'),
+            Deno.env.get('APP_ID'),
+            Deno.env.get('APPLICATION_ID'),
+            Deno.env.get('SP_API_APP_ID'),
+            b.applicationId,
+            b.appId
+          );
 
     const marketplaceId =
       pickFirstNonEmpty(
