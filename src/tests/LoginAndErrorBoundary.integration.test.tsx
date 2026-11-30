@@ -8,6 +8,7 @@ import App, { OWNER_EMAIL } from '../App';
 
 // Shared mocks for AuthContext state
 const mockSignInWithEmail = vi.fn();
+const mockSignUpWithEmail = vi.fn();
 const mockClearLoginError = vi.fn();
 const mockSignOut = vi.fn();
 const mockClearPasswordRecovery = vi.fn();
@@ -51,6 +52,7 @@ vi.mock('../context/AuthContext', () => ({
     currentDomain: 'localhost',
     domainInfo: { currentHost: 'localhost', isPreviewDomain: false },
     signInWithEmail: mockSignInWithEmail,
+    signUpWithEmail: mockSignUpWithEmail,
     sendPasswordReset: vi.fn(),
     signOut: mockSignOut,
     isFounderMode: false,
@@ -195,23 +197,40 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
       expect(screen.queryByText(/تعذر تحميل/)).not.toBeInTheDocument();
     });
 
-    it('blocks non-founder email and does not call signInWithEmail', async () => {
+    it('allows any marketer email to log in and supports switching to Sign Up tab', async () => {
+      mockSignInWithEmail.mockResolvedValueOnce(undefined);
+      mockSignUpWithEmail.mockResolvedValueOnce({ needsEmailConfirmation: false });
+
       render(
         <ErrorBoundary sectionName="login-test" sectionTitle="صفحة تسجيل الدخول">
           <LoginPage />
         </ErrorBoundary>
       );
 
-      const emailInput = screen.getByLabelText('البريد الإلكتروني للمؤسس');
+      const emailInput = screen.getByLabelText('البريد الإلكتروني للمسوق');
       const passwordInput = screen.getByLabelText('كلمة المرور');
       const submitBtn = screen.getByRole('button', { name: /دخول/ });
 
-      fireEvent.change(emailInput, { target: { value: 'trader@example.com' } });
-      fireEvent.change(passwordInput, { target: { value: 'secret123' } });
+      fireEvent.change(emailInput, { target: { value: 'marketer@example.com' } });
+      fireEvent.change(passwordInput, { target: { value: 'SecretPass123!' } });
       fireEvent.click(submitBtn);
 
-      expect(await screen.findByText(/الدخول مقتصر على حساب المؤسس فقط/)).toBeInTheDocument();
-      expect(mockSignInWithEmail).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(mockSignInWithEmail).toHaveBeenCalledWith('marketer@example.com', 'SecretPass123!');
+      });
+
+      // Switch to Sign Up tab and register a new marketer account
+      fireEvent.click(screen.getByTestId('auth-tab-signup'));
+      fireEvent.change(screen.getByLabelText(/اسم المسوق/), { target: { value: 'أحمد المسوق' } });
+      fireEvent.change(screen.getByLabelText(/اسم الوكالة/), { target: { value: 'وكالة النجاح' } });
+      fireEvent.click(screen.getByRole('button', { name: /إنشاء حساب مسوق/ }));
+
+      await waitFor(() => {
+        expect(mockSignUpWithEmail).toHaveBeenCalledWith('marketer@example.com', 'SecretPass123!', {
+          displayName: 'أحمد المسوق',
+          storeName: 'وكالة النجاح',
+        });
+      });
     });
 
     it('validates minimum password length before calling signInWithEmail', async () => {
@@ -221,7 +240,7 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
         </ErrorBoundary>
       );
 
-      const emailInput = screen.getByLabelText('البريد الإلكتروني للمؤسس');
+      const emailInput = screen.getByLabelText('البريد الإلكتروني للمسوق');
       const passwordInput = screen.getByLabelText('كلمة المرور');
       const submitBtn = screen.getByRole('button', { name: /دخول/ });
 
@@ -235,7 +254,7 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
       expect(mockSignInWithEmail).not.toHaveBeenCalled();
     });
 
-    it('executes founder login flow and triggers onLoginSuccess upon valid credentials', async () => {
+    it('executes founder/marketer login flow and triggers onLoginSuccess upon valid credentials', async () => {
       mockSignInWithEmail.mockResolvedValueOnce(undefined);
       const onLoginSuccess = vi.fn();
 
@@ -245,7 +264,7 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
         </ErrorBoundary>
       );
 
-      const emailInput = screen.getByLabelText('البريد الإلكتروني للمؤسس');
+      const emailInput = screen.getByLabelText('البريد الإلكتروني للمسوق');
       const passwordInput = screen.getByLabelText('كلمة المرور');
       const submitBtn = screen.getByRole('button', { name: /دخول/ });
 
@@ -268,9 +287,11 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
         </ErrorBoundary>
       );
 
+      const emailInput = screen.getByLabelText('البريد الإلكتروني للمسوق');
       const passwordInput = screen.getByLabelText('كلمة المرور');
       const submitBtn = screen.getByRole('button', { name: /دخول/ });
 
+      fireEvent.change(emailInput, { target: { value: 'marketer@example.com' } });
       fireEvent.change(passwordInput, { target: { value: 'wrongpassword' } });
       fireEvent.click(submitBtn);
 
@@ -287,7 +308,7 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
       );
 
       expect(screen.getByText('إعادة تعيين كلمة المرور')).toBeInTheDocument();
-      expect(screen.getByText(`اكتبي كلمة مرور جديدة لحساب ${OWNER_EMAIL}`)).toBeInTheDocument();
+      expect(screen.getByText('أدخل كلمة مرور جديدة لحسابك')).toBeInTheDocument();
       expect(screen.getByLabelText('كلمة المرور الجديدة')).toBeInTheDocument();
       expect(screen.getByLabelText('تأكيد كلمة المرور')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /حفظ كلمة المرور الجديدة/ })).toBeInTheDocument();
@@ -340,14 +361,14 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
         expect(mockUpdateUser).toHaveBeenCalledWith({ password: 'NewSecret123!' });
       });
 
-      expect(await screen.findByText('تم تغيير كلمة المرور بنجاح - سجلي دخول الآن')).toBeInTheDocument();
+      expect(await screen.findByText('تم تغيير كلمة المرور بنجاح - سجل دخول الآن')).toBeInTheDocument();
       expect(window.location.hash).toBe('');
 
       await vi.advanceTimersByTimeAsync(2100);
 
       await waitFor(() => {
         expect(screen.getByRole('button', { name: /دخول/ })).toBeInTheDocument();
-        expect(screen.getByLabelText('البريد الإلكتروني للمؤسس')).toHaveValue(OWNER_EMAIL);
+        expect(screen.getByLabelText('البريد الإلكتروني للمسوق')).toBeInTheDocument();
       });
       vi.useRealTimers();
     });
@@ -370,18 +391,21 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
       ).toBeInTheDocument();
     });
 
-    it('sends reset password email via forgot password button with redirectTo radaregypt.store/login', async () => {
+    it('sends reset password email via forgot password button with redirectTo /login', async () => {
       window.history.replaceState({}, '', '/login');
       mockResetPasswordForEmail.mockResolvedValueOnce({ data: {}, error: null });
 
       render(<LoginPage />);
 
+      fireEvent.change(screen.getByLabelText('البريد الإلكتروني للمسوق'), {
+        target: { value: 'marketer@example.com' },
+      });
       const forgotBtn = screen.getByRole('button', { name: 'نسيت كلمة المرور؟' });
       fireEvent.click(forgotBtn);
 
       await waitFor(() => {
-        expect(mockResetPasswordForEmail).toHaveBeenCalledWith(OWNER_EMAIL, {
-          redirectTo: 'https://radaregypt.store/login',
+        expect(mockResetPasswordForEmail).toHaveBeenCalledWith('marketer@example.com', {
+          redirectTo: `${window.location.origin}/login`,
         });
       });
 
@@ -400,8 +424,8 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
       );
 
       expect(window.location.pathname).toBe('/login');
-      expect(screen.getByLabelText('البريد الإلكتروني للمؤسس')).toBeInTheDocument();
-      expect(screen.queryByText(/تعذر تحميل شاشة تسجيل دخول المؤسس/)).not.toBeInTheDocument();
+      expect(screen.getByLabelText('البريد الإلكتروني للمسوق')).toBeInTheDocument();
+      expect(screen.queryByText(/تعذر تحميل شاشة تسجيل دخول المسوق/)).not.toBeInTheDocument();
     });
 
     it('keeps Reset Password form mounted inside App even if Supabase sets temporary recovery session on /reset-password', () => {

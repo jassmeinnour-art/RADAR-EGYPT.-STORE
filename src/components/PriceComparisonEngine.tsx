@@ -42,6 +42,8 @@ import { AutoPricingProductItem } from '../types/autoPricing';
 import { RADAR_PULL_TO_REFRESH_EVENT } from './PullToRefresh';
 import { PRICE_HISTORY_MAP_KEY, ProductPriceHistoryRecord } from '../utils/smartPriceAlerts';
 import { Product, Trader, supabase } from '../lib/supabase';
+import { useAuth } from '../context/AuthContext';
+import { getActiveMarketerUid } from '../utils/sellerCentralExcelImporter';
 import { CompetingStoresManagerModal } from './CompetingStoresManagerModal';
 import { D3PriceTrendChart } from './D3PriceTrendChart';
 import {
@@ -484,6 +486,12 @@ export default function PriceComparisonEngine({
   onApplyPrice,
   onShowToast
 }: PriceComparisonEngineProps) {
+  const authCtx = useAuth();
+  const activeAccountKey = String(authCtx?.user?.uid || getActiveMarketerUid() || authCtx?.user?.email || 'anon').trim();
+  const comparisonStorageKey =
+    activeAccountKey && activeAccountKey !== 'anon'
+      ? `${AUTO_PRICING_PRODUCTS_STORAGE_KEY}_${activeAccountKey}`
+      : AUTO_PRICING_PRODUCTS_STORAGE_KEY;
   const [products, setProducts] = useState<AutoPricingProductItem[]>([]);
   const [comparisonItems, setComparisonItems] = useState<ComparisonItem[]>([]);
   const [filterStatus, setFilterStatus] = useState<'all' | 'higher' | 'lower' | 'optimal'>('all');
@@ -517,10 +525,11 @@ export default function PriceComparisonEngine({
       ]);
       const loadedTraders = Array.isArray(tradersData) ? (tradersData as Trader[]) : [];
       const loadedProds = Array.isArray(prodsData) ? (prodsData as Product[]) : [];
+      const ownedTraderIds = new Set(loadedTraders.map((t) => String(t.id)));
 
       const byTrader = new Map<string, Product[]>();
       loadedProds.forEach((p) => {
-        if (!p?.trader_id) return;
+        if (!p?.trader_id || !ownedTraderIds.has(String(p.trader_id))) return;
         const arr = byTrader.get(p.trader_id) || [];
         arr.push(p);
         byTrader.set(p.trader_id, arr);
@@ -587,7 +596,7 @@ export default function PriceComparisonEngine({
   useEffect(() => {
     const loadComparisonData = () => {
       try {
-        const saved = localStorage.getItem(AUTO_PRICING_PRODUCTS_STORAGE_KEY);
+        const saved = localStorage.getItem(comparisonStorageKey);
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -619,7 +628,8 @@ export default function PriceComparisonEngine({
       window.removeEventListener(RADAR_PULL_TO_REFRESH_EVENT, loadComparisonData);
       window.removeEventListener(RADAR_COMPETING_STORES_UPDATED_EVENT, handleStoresUpdated);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comparisonStorageKey]);
 
   const generateComparison = (items: AutoPricingProductItem[]) => {
     const comparisons: ComparisonItem[] = items.map((item) => {

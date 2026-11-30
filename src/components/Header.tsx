@@ -150,7 +150,19 @@ export const Header: React.FC<HeaderProps> = ({
         {user ? (
           <div className="flex items-center gap-1.5 bg-[var(--card-bg)] border border-[var(--card-border)] px-2.5 py-1 rounded-lg shrink-0">
             <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span className="text-xs font-black text-[var(--header-text)] whitespace-nowrap">جاسمين</span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('account_settings');
+                if (typeof window !== 'undefined') window.history.pushState({}, '', '/settings');
+              }}
+              className="text-xs font-black text-[var(--header-text)] hover:text-amber-500 whitespace-nowrap cursor-pointer transition-colors"
+              title="حسابي وإعدادات المسوق"
+            >
+              {isFounderUserStrict
+                ? 'جاسمين'
+                : profile?.displayName || user.displayName || user.email?.split('@')[0] || 'حسابي'}
+            </button>
             <button
               type="button"
               onClick={async () => {

@@ -313,6 +313,7 @@ ProductCard.displayName = 'ProductCard';
 export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
   const { user, profile } = useAuth();
   const userEmail = (user?.email || profile?.email || '').trim().toLowerCase();
+  const activeAccountKey = String(user?.uid || userEmail || '').trim();
 
   const [products, setProducts] = useState<Product[]>([]);
   const [traderOptions, setTraderOptions] = useState<Trader[]>([]);
@@ -369,10 +370,10 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
   const [newPlatform, setNewPlatform] = useState<string>('amazon');
   const [newTraderId, setNewTraderId] = useState<string>('');
 
-  const tradersCacheKey = `traders_dropdown_options_${userEmail || 'anon'}_v2`;
+  const tradersCacheKey = `traders_dropdown_options_${activeAccountKey || 'anon'}_v2`;
 
   const ensureTraderOptions = useCallback(async (): Promise<Trader[]> => {
-    if (!userEmail) return [];
+    if (!activeAccountKey) return [];
     const cachedTraders = dataCache.getStale<Trader[]>(tradersCacheKey);
     if (cachedTraders && cachedTraders.data.length > 0) {
       setTraderOptions(cachedTraders.data);
@@ -397,7 +398,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
       }
     } catch {}
     return cachedTraders?.data || traderOptions;
-  }, [newTraderId, tradersCacheKey, userEmail, traderOptions]);
+  }, [newTraderId, tradersCacheKey, activeAccountKey, traderOptions]);
 
   const readQueryParams = useCallback(() => {
     if (typeof window === 'undefined') return { trader_id: null, platform: null };
@@ -416,7 +417,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
     forceFresh = false,
     append = false
   ) => {
-    if (!userEmail) {
+    if (!activeAccountKey) {
       setProducts([]);
       setTotalCount(0);
       setIsLoading(false);
@@ -425,7 +426,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
 
     const trader_id = forcedTraderId !== undefined ? forcedTraderId : urlTraderId;
     const platform = forcedPlatform !== undefined ? forcedPlatform : urlPlatform;
-    const cacheKey = `products_${userEmail}_${trader_id || 'all'}_${platform || 'all'}_p${page}`;
+    const cacheKey = `products_${activeAccountKey}_${trader_id || 'all'}_${platform || 'all'}_p${page}`;
 
     const cached = !forceFresh ? dataCache.getStale<{ products: Product[]; total: number }>(cacheKey) : null;
     if (cached && !append) {
@@ -572,7 +573,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
       setIsLoading(false);
       setIsLoadingMore(false);
     }
-  }, [urlTraderId, urlPlatform, userEmail, tradersCacheKey]);
+  }, [urlTraderId, urlPlatform, activeAccountKey, tradersCacheKey]);
 
   useEffect(() => {
     try {
@@ -620,7 +621,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
       window.removeEventListener(RADAR_COMPETITOR_PRICES_UPDATED_EVENT as any, handleCompetitorPricesUpdated);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userEmail]);
+  }, [activeAccountKey]);
 
   const handleTraderChange = (newTId: string) => {
     const nextTrader = newTId === 'all' ? null : newTId;

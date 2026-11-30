@@ -1,16 +1,19 @@
 /// <reference types="@testing-library/jest-dom" />
 import { render, screen, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
-import App from '../App';
 import React from 'react';
 import * as AsyncOps from '../context/AsyncOperationsContext';
+import { StatsMonitor } from '../components/StatsMonitor';
+import { SalesDashboard } from '../components/SalesDashboard';
+import DashboardOverviewPage from '../components/DashboardOverviewPage';
+import { setSupabaseActiveEmail, setSupabaseActiveUserId } from '../lib/supabase';
 
 // Mock Contexts
 vi.mock('../context/AuthContext', () => ({
   OWNER_EMAIL: 'jassmeinnour@gmail.com',
   useAuth: () => ({
     user: { email: 'jassmeinnour@gmail.com', uid: '123' },
-    profile: { storeName: 'Test Store' },
+    profile: { storeName: 'Test Store', email: 'jassmeinnour@gmail.com' },
     isLoading: false,
     isAuthenticated: true,
     isOwner: true,
@@ -46,6 +49,18 @@ vi.mock('../context/AudioNotificationContext', () => ({
   AudioNotificationProvider: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
+vi.mock('../context/VisualCustomizerContext', () => ({
+  useVisualCustomizer: () => ({
+    isEditMode: false,
+    toggleCustomizer: vi.fn(),
+    toggleEditMode: vi.fn(),
+    positions: {},
+    updatePosition: vi.fn(),
+    resetAll: vi.fn(),
+  }),
+  VisualCustomizerProvider: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+
 vi.mock('../context/AsyncOperationsContext', () => ({
   useAsyncOperations: vi.fn(() => ({
     activeOperations: [],
@@ -65,73 +80,39 @@ vi.mock('../context/AsyncOperationsContext', () => ({
   ASYNC_OP_END_EVENT: 'ais_async_op_end',
 }));
 
-// Mock Firebase
-vi.mock('../firebase', () => {
-  return {
-    auth: { currentUser: { email: 'test@example.com', uid: '123' } },
-    db: {},
-    onAuthStateChanged: vi.fn((auth, callback) => {
-      callback({ email: 'test@example.com', uid: '123' });
-      return vi.fn();
-    }),
-    signInWithEmailAndPassword: vi.fn(),
-    firebaseSignOut: vi.fn(),
-    googleProvider: {},
-    signInWithPopup: vi.fn(),
-    signInWithRedirect: vi.fn(),
-    getRedirectResult: vi.fn(() => Promise.resolve({ user: { email: 'test@example.com', uid: '123' } })),
-  };
-});
-
-vi.mock('firebase/firestore', () => ({
-  doc: vi.fn(),
-  getDoc: vi.fn(() => Promise.resolve({ exists: () => true, data: () => ({ hasSeenOnboarding: true }) })),
-  updateDoc: vi.fn(),
-  setDoc: vi.fn(),
-  serverTimestamp: vi.fn(),
-  collection: vi.fn(),
+vi.mock('../components/MaintenanceModeControl', () => ({
+  MaintenanceModeToggleCard: () => null,
 }));
-
-// Mock Lucide React
-vi.mock('lucide-react', async () => {
-  const actual = await vi.importActual('lucide-react');
-  return {
-    ...actual,
-  };
-});
-
-// Mock lazy components
-vi.mock('../components/OnboardingTour', () => ({ OnboardingTour: () => null }));
-vi.mock('../components/PaymentModal', () => () => null);
-vi.mock('../components/OwnerDashboard', () => () => null);
-vi.mock('../components/HelpPage', () => () => null);
-vi.mock('../components/ShippingOrdersTable', () => () => null);
-vi.mock('../components/ProfitCalculator', () => () => null);
-vi.mock('../components/ShippingManagementDashboard', () => () => null);
-vi.mock('../components/PlatformsGuideManager', () => () => null);
-vi.mock('../components/AutoPricingEngine', () => () => null);
-vi.mock('../components/PriceComparisonEngine', () => ({ PriceComparisonEngine: () => null }));
-vi.mock('../components/AIProductStudio', () => ({ AIProductStudio: () => null }));
+vi.mock('../components/SmartPriceAlertsPanel', () => ({
+  SmartPriceAlertsPanel: () => null,
+}));
+vi.mock('../components/NotificationRadarCard', () => ({
+  NotificationRadarCard: () => null,
+}));
 
 describe('KPI Dashboard Rendering', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    setSupabaseActiveEmail('jassmeinnour@gmail.com');
+    setSupabaseActiveUserId('123');
   });
 
   it('renders all KPI overview cards correctly', async () => {
-    render(<App />);
-    
-    // Wait for the app to finish loading and authentication
-    await waitFor(() => {
-      expect(screen.queryByText('جاري تحميل التطبيق...')).not.toBeInTheDocument();
-    }, { timeout: 5000 });
+    render(
+      <>
+        <StatsMonitor />
+        <DashboardOverviewPage />
+        <SalesDashboard />
+      </>
+    );
 
-    // Check for KPI cards
-    expect(await screen.findByText('المنتجات النشطة', {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(screen.getByText('المنافسون المراقبون')).toBeInTheDocument();
-    expect(screen.getByText('حالة التزامن الأخيرة')).toBeInTheDocument();
-    expect(screen.getByText('مهلة التجربة/الاشتراك')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('المنتجات النشطة')).toBeInTheDocument();
+    });
+    expect(screen.getByText('إجمالي التجار المسجلين')).toBeInTheDocument();
+    expect(screen.getByText('إجمالي المنتجات')).toBeInTheDocument();
+    expect(screen.getByText('إجمالي المبيعات والفواتير')).toBeInTheDocument();
   }, 10000);
 
   it('shows loading state in StatsMonitor when a KPI operation is active', async () => {
@@ -149,8 +130,8 @@ describe('KPI Dashboard Rendering', () => {
       clearCompleted: vi.fn(),
     });
 
-    render(<App />);
-    
+    render(<StatsMonitor />);
+
     expect(await screen.findByText(/جاري تحديث تحديث KPI/, {}, { timeout: 5000 })).toBeInTheDocument();
   }, 10000);
 
@@ -167,8 +148,8 @@ describe('KPI Dashboard Rendering', () => {
       clearCompleted: vi.fn(),
     });
 
-    render(<App />);
-    
+    render(<StatsMonitor />);
+
     expect(await screen.findByText('تزامن ناجح', {}, { timeout: 5000 })).toBeInTheDocument();
   }, 10000);
 
@@ -185,10 +166,9 @@ describe('KPI Dashboard Rendering', () => {
       clearCompleted: vi.fn(),
     });
 
-    render(<App />);
-    
+    render(<StatsMonitor />);
+
     expect(await screen.findByText('فشل في التزامن', {}, { timeout: 5000 })).toBeInTheDocument();
-    // Using a more flexible matcher for the alert text
     expect(screen.getByText(/تعطل التزامن التلقائي للبيانات/)).toBeInTheDocument();
   }, 10000);
 
@@ -206,7 +186,7 @@ describe('KPI Dashboard Rendering', () => {
       clearCompleted: vi.fn(),
     });
 
-    render(<App />);
+    render(<StatsMonitor />);
 
     expect(await screen.findByText(/إرسال تنبيه بالبريد الإلكتروني/, { exact: false }, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getAllByText(/jassmeinnour@gmail.com/)[0]).toBeInTheDocument();

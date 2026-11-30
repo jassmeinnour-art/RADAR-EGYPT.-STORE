@@ -18,6 +18,7 @@ import {
   Plus
 } from 'lucide-react';
 import { supabase, Trader } from '../lib/supabase';
+import { useAuth } from '../context/AuthContext';
 import { navigate } from '../utils/navigation';
 import { GlobalEmptyState } from './GlobalEmptyState';
 import { RADAR_PULL_TO_REFRESH_EVENT } from './PullToRefresh';
@@ -64,6 +65,8 @@ const PLATFORMS_CONFIG: Record<string, { label: string; color: string; logo: str
 import { dataCache } from '../utils/dataCache';
 
 export const InventoryPage: React.FC<InventoryPageProps> = ({ onShowToast }) => {
+  const authCtx = useAuth();
+  const activeAccountKey = String(authCtx?.user?.uid || authCtx?.user?.email || 'anon').trim();
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [activeTraders, setActiveTraders] = useState<Trader[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -80,7 +83,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onShowToast }) => 
 
   const fetchInventoryData = async (targetPage = 1, forceFresh = false) => {
     setIsLoading(true);
-    const cacheKey = `inventory_p${targetPage}`;
+    const cacheKey = `inventory_${activeAccountKey}_p${targetPage}`;
 
     if (!forceFresh) {
       const cached = dataCache.get<{ inventory: InventoryItem[]; traders: Trader[]; hasMore: boolean }>(cacheKey);
@@ -178,7 +181,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ onShowToast }) => 
     };
     window.addEventListener(RADAR_PULL_TO_REFRESH_EVENT, handleRefresh);
     return () => window.removeEventListener(RADAR_PULL_TO_REFRESH_EVENT, handleRefresh);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeAccountKey]);
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);

@@ -17,8 +17,11 @@ import {
   Moon,
   Radio,
   CheckCircle2,
+  UserPlus,
+  Store,
+  User as UserIcon,
 } from 'lucide-react';
-import { useAuth, OWNER_EMAIL } from '../context/AuthContext';
+import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabaseClient } from '../lib/supabase';
 import { clearStaleRadarCache } from './EmergencyLoginButton';
 
@@ -140,6 +143,7 @@ const RADAR_BLIPS = [
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const {
     signInWithEmail,
+    signUpWithEmail,
     clearLoginError,
     authInitError,
     isPasswordRecovery,
@@ -147,8 +151,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     signOut,
   } = useAuth();
 
-  const [email, setEmail] = useState<string>(OWNER_EMAIL);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
+  const [displayName, setDisplayName] = useState<string>('');
+  const [storeName, setStoreName] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [showNewPassword, setShowNewPassword] = useState<boolean>(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState<boolean>(false);
@@ -156,6 +163,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [signUpSuccessMsg, setSignUpSuccessMsg] = useState<string | null>(null);
 
   // Recovery / Reset Password state
   const detectRecoveryFromUrl = (): boolean => {
@@ -245,20 +253,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setSignUpSuccessMsg(null);
     clearLoginError();
 
     const cleanEmail = email.trim().toLowerCase();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
     if (!cleanEmail || !emailRegex.test(cleanEmail)) {
-      setErrorMsg('يرجى إدخال البريد الإلكتروني للمؤسس');
-      return;
-    }
-
-    if (cleanEmail !== OWNER_EMAIL) {
-      setErrorMsg(
-        `الدخول مقتصر على حساب المؤسس فقط (${OWNER_EMAIL}). التجار سجلات بيانات يديرها المؤسس ولا يوجد لهم تسجيل دخول.`
-      );
+      setErrorMsg('يرجى إدخال البريد الإلكتروني للمسوق بشكل صحيح');
       return;
     }
 
@@ -270,6 +272,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setIsSubmitting(true);
 
     try {
+      if (authMode === 'signup') {
+        if (typeof signUpWithEmail !== 'function') {
+          throw new Error('خدمة إنشاء الحساب غير متاحة حالياً');
+        }
+        const res = await signUpWithEmail(cleanEmail, password, {
+          displayName: displayName.trim() || undefined,
+          storeName: storeName.trim() || undefined,
+        });
+        if (res?.needsEmailConfirmation) {
+          setSignUpSuccessMsg('تم إنشاء حسابك بنجاح! يرجى فتح بريدك الإلكتروني لتأكيد الحساب ثم تسجيل الدخول.');
+          setAuthMode('login');
+          setPassword('');
+          return;
+        }
+        onLoginSuccess?.();
+        return;
+      }
+
       await signInWithEmail(cleanEmail, password);
       onLoginSuccess?.();
     } catch (err: unknown) {
@@ -324,7 +344,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       if (typeof window !== 'undefined') {
         window.history.replaceState({}, '', '/login');
       }
-      setRecoverySuccessMsg('تم تغيير كلمة المرور بنجاح - سجلي دخول الآن');
+      setRecoverySuccessMsg('تم تغيير كلمة المرور بنجاح - سجل دخول الآن');
 
       setTimeout(async () => {
         try {
@@ -337,7 +357,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         setNewPassword('');
         setConfirmPassword('');
         setRecoverySuccessMsg(null);
-        setEmail(OWNER_EMAIL);
       }, 2000);
     } catch (err: any) {
       setErrorMsg(err?.message || 'فشل في تحديث كلمة المرور');
@@ -348,19 +367,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
   const handleForgotPassword = async () => {
     setErrorMsg(null);
+    setSignUpSuccessMsg(null);
     setIsForgotSent(false);
 
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || cleanEmail !== OWNER_EMAIL) {
-      setErrorMsg('يرجى كتابة بريد المؤسس الصحيح (jassmeinnour@gmail.com) أولاً');
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      setErrorMsg('يرجى كتابة بريد إلكتروني صحيح أولاً');
       return;
     }
 
     setIsSubmitting(true);
     try {
       if (!supabaseClient) throw new Error('Supabase غير متصل');
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/login` : 'https://radaregypt.store/login';
       const { error } = await supabaseClient.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: 'https://radaregypt.store/login',
+        redirectTo,
       });
       if (error) throw error;
 
@@ -527,7 +550,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         <div className="flex items-center gap-2 text-xs font-bold tracking-wider">
           <Radio className="w-4 h-4 text-orange-500 animate-pulse" />
           <span className={isDayMode ? 'text-slate-700' : 'text-slate-200'}>
-            غرفة تحكم المؤسس — <span dir="ltr" className="text-orange-500 font-black">RADAR EGYPT</span>
+            منصة المسوقين الذكية — <span dir="ltr" className="text-orange-500 font-black">RADAR EGYPT</span>
           </span>
         </div>
 
@@ -557,9 +580,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
       {/* Main Split Control-Room Stage: 40% Right (Login Card) / 60% Left (Why Radar) */}
       <main className="relative z-10 w-full max-w-[1440px] mx-auto flex-1 flex flex-col lg:flex-row items-center justify-center gap-6 lg:gap-10 px-4 sm:px-8 pt-3 pb-24 lg:py-4 lg:pb-24">
-        {/* RIGHT SECTION (40%): Luxury Glassmorphism Founder Login Card */}
+        {/* RIGHT SECTION (40%): Luxury Glassmorphism Marketer Auth Card */}
         <section
-          aria-label="دخول المؤسس"
+          aria-label="حساب المسوق"
           className="w-full lg:w-[40%] flex items-center justify-center"
         >
           <motion.div
@@ -622,9 +645,64 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     isDayMode ? 'text-slate-600' : 'text-slate-300'
                   }`}
                 >
-                  للمؤسس فقط - إدارة كل التجار من حساب واحد
+                  منصة المسوقين الذكية — أدر تجارك ومنتجاتك ومنافسيك بحسابك الخاص
                 </p>
               </div>
+
+              {/* Login / Sign Up Mode Switcher */}
+              {!isRecoveryMode && (
+                <div
+                  role="tablist"
+                  aria-label="اختيار نوع العملية"
+                  className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl border ${
+                    isDayMode
+                      ? 'bg-slate-100/90 border-slate-200'
+                      : 'bg-slate-950/75 border-white/10'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="auth-tab-login"
+                    aria-selected={authMode === 'login'}
+                    onClick={() => {
+                      setAuthMode('login');
+                      setErrorMsg(null);
+                      setSignUpSuccessMsg(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                      authMode === 'login'
+                        ? 'bg-gradient-to-l from-orange-500 to-amber-500 text-slate-950 shadow-sm'
+                        : isDayMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    تسجيل الدخول
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    data-testid="auth-tab-signup"
+                    aria-selected={authMode === 'signup'}
+                    onClick={() => {
+                      setAuthMode('signup');
+                      setErrorMsg(null);
+                      setSignUpSuccessMsg(null);
+                    }}
+                    className={`py-2 px-3 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                      authMode === 'signup'
+                        ? 'bg-gradient-to-l from-orange-500 to-amber-500 text-slate-950 shadow-sm'
+                        : isDayMode
+                        ? 'text-slate-600 hover:text-slate-900'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>حساب مسوق جديد</span>
+                  </button>
+                </div>
+              )}
 
               {/* Non-blocking Supabase Env Var Warning */}
               {!isSupabaseConfigured && (
@@ -654,6 +732,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 </div>
               )}
 
+              {/* Sign Up Success Banner */}
+              {signUpSuccessMsg && !isRecoveryMode && (
+                <div
+                  role="status"
+                  className="p-3.5 rounded-xl bg-emerald-950/90 border border-emerald-500/70 text-emerald-100 text-xs font-bold flex items-center gap-2.5 text-right"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{signUpSuccessMsg}</span>
+                </div>
+              )}
+
               {/* Recovery Success Banner */}
               {recoverySuccessMsg && (
                 <div
@@ -676,7 +765,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 </div>
               )}
 
-              {/* Conditional Form: Recovery Mode vs Login Mode */}
+              {/* Conditional Form: Recovery Mode vs Login/Signup Mode */}
               {isRecoveryMode ? (
                 <form onSubmit={handleUpdatePassword} className="space-y-4 text-right" noValidate>
                   <div className="space-y-1 mb-2">
@@ -684,7 +773,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       إعادة تعيين كلمة المرور
                     </h2>
                     <p className={`text-xs font-semibold ${isDayMode ? 'text-slate-600' : 'text-orange-300'}`}>
-                      اكتبي كلمة مرور جديدة لحساب {OWNER_EMAIL}
+                      أدخل كلمة مرور جديدة لحسابك
                     </p>
                   </div>
 
@@ -782,6 +871,61 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 </form>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4 text-right" noValidate>
+                  {authMode === 'signup' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="signup-display-name"
+                          className={`block text-xs font-bold mb-1.5 ${
+                            isDayMode ? 'text-slate-700' : 'text-slate-300'
+                          }`}
+                        >
+                          اسم المسوق
+                        </label>
+                        <div className="relative group">
+                          <input
+                            id="signup-display-name"
+                            type="text"
+                            value={displayName}
+                            onChange={(e) => setDisplayName(e.target.value)}
+                            placeholder="مثال: أحمد محمد"
+                            className={`w-full min-h-[44px] rounded-xl py-2.5 pr-10 pl-3 text-sm transition-all duration-200 focus:outline-none hover:border-orange-500/60 focus:border-orange-500 ${
+                              isDayMode
+                                ? 'bg-white/95 border border-slate-300 text-slate-900 placeholder-slate-400'
+                                : 'bg-slate-950/85 border border-white/15 text-white placeholder-slate-500'
+                            }`}
+                          />
+                          <UserIcon className="w-4 h-4 text-orange-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="signup-store-name"
+                          className={`block text-xs font-bold mb-1.5 ${
+                            isDayMode ? 'text-slate-700' : 'text-slate-300'
+                          }`}
+                        >
+                          اسم الوكالة / المتجر (اختياري)
+                        </label>
+                        <div className="relative group">
+                          <input
+                            id="signup-store-name"
+                            type="text"
+                            value={storeName}
+                            onChange={(e) => setStoreName(e.target.value)}
+                            placeholder="مساحة التسويق"
+                            className={`w-full min-h-[44px] rounded-xl py-2.5 pr-10 pl-3 text-sm transition-all duration-200 focus:outline-none hover:border-orange-500/60 focus:border-orange-500 ${
+                              isDayMode
+                                ? 'bg-white/95 border border-slate-300 text-slate-900 placeholder-slate-400'
+                                : 'bg-slate-950/85 border border-white/15 text-white placeholder-slate-500'
+                            }`}
+                          />
+                          <Store className="w-4 h-4 text-orange-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label
                       htmlFor="login-email"
@@ -789,7 +933,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                         isDayMode ? 'text-slate-700' : 'text-slate-300'
                       }`}
                     >
-                      البريد الإلكتروني للمؤسس
+                      البريد الإلكتروني للمسوق
                     </label>
                     <div className="relative group">
                       <input
@@ -800,7 +944,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                         autoComplete="email"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder={OWNER_EMAIL}
+                        placeholder="marketer@example.com"
                         className={`w-full min-h-[48px] rounded-xl py-3 pr-11 pl-3.5 text-sm text-left transition-all duration-200 focus:outline-none hover:border-orange-500/60 focus:border-orange-500 focus:shadow-[0_0_20px_rgba(249,115,22,0.28)] ${
                           isDayMode
                             ? 'bg-white/95 border border-slate-300 text-slate-900 placeholder-slate-400'
@@ -821,13 +965,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                       >
                         كلمة المرور
                       </label>
-                      <button
-                        type="button"
-                        onClick={handleForgotPassword}
-                        className="text-[11px] font-bold text-orange-400 hover:text-orange-300 underline cursor-pointer transition-colors"
-                      >
-                        نسيت كلمة المرور؟
-                      </button>
+                      {authMode === 'login' && (
+                        <button
+                          type="button"
+                          onClick={handleForgotPassword}
+                          className="text-[11px] font-bold text-orange-400 hover:text-orange-300 underline cursor-pointer transition-colors"
+                        >
+                          نسيت كلمة المرور؟
+                        </button>
+                      )}
                     </div>
                     <div className="relative group">
                       <input
@@ -835,7 +981,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                         type={showPassword ? 'text' : 'password'}
                         required
                         dir="ltr"
-                        autoComplete="current-password"
+                        autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="••••••••"
@@ -864,16 +1010,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   <button
                     type="submit"
                     disabled={isSubmitting}
+                    data-testid="auth-submit-btn"
                     className="group w-full min-h-[54px] py-3.5 px-6 rounded-xl bg-gradient-to-l from-orange-500 via-amber-500 to-yellow-500 hover:from-orange-400 hover:via-amber-400 hover:to-yellow-400 text-slate-950 font-black text-base shadow-[0_12px_32px_-6px_rgba(249,115,22,0.55)] hover:shadow-[0_16px_42px_-4px_rgba(249,115,22,0.75)] hover:scale-[1.02] active:scale-[0.99] flex items-center justify-center gap-2.5 transition-all duration-200 disabled:opacity-60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 whitespace-nowrap"
                   >
                     {isSubmitting ? (
                       <>
                         <RefreshCw className="w-5 h-5 animate-spin" />
-                        <span>جاري التحقق...</span>
+                        <span>{authMode === 'signup' ? 'جاري إنشاء الحساب...' : 'جاري التحقق...'}</span>
                       </>
                     ) : (
                       <>
-                        <span>دخول</span>
+                        <span>{authMode === 'signup' ? 'إنشاء حساب مسوق' : 'دخول'}</span>
                         <ArrowLeft className="w-5 h-5 transition-transform duration-200 group-hover:-translate-x-1.5" />
                       </>
                     )}
@@ -881,14 +1028,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 </form>
               )}
 
-              {/* Founder Exclusivity Note */}
+              {/* Multi-Marketer Isolation Note */}
               <div className="pt-1 text-center space-y-2.5">
                 <p
                   className={`text-xs font-bold leading-relaxed font-['Tajawal','Cairo',sans-serif] ${
                     isDayMode ? 'text-slate-700' : 'text-slate-200'
                   }`}
                 >
-                  إدارة كل التجار من حساب المؤسس الواحد
+                  حساب خاص لكل مسوق — معزول تماماً بـ <span dir="ltr">user_id</span>
                 </p>
 
                 <p
@@ -896,7 +1043,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     isDayMode ? 'text-slate-500' : 'text-slate-400'
                   }`}
                 >
-                  التجار لا يدخلون — يديرهم المؤسس بالإيميل، Seller ID، رابط الوجهة، رابط المتجر، والهاتف
+                  كل مسوق يدير تجاره ومنتجاته بشكل معزول تماماً — التجار لا يسجلون دخول بل تُسجّل بياناتهم عبر المسوق
                 </p>
 
                 <div
@@ -907,14 +1054,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   }`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                  <span>محمي بـ Supabase RLS</span>
+                  <span>محمي بـ Supabase Auth & RLS</span>
                   <span aria-hidden="true">·</span>
-                  <span
-                    className={`font-mono ${isDayMode ? 'text-slate-800' : 'text-slate-300'}`}
-                    dir="ltr"
-                  >
-                    {OWNER_EMAIL}
-                  </span>
+                  <span>متعدد المسوقين</span>
                 </div>
               </div>
             </div>
