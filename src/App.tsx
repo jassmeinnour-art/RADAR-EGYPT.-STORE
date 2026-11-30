@@ -319,7 +319,7 @@ export default function App() {
       window.location.hash.includes('access_token=') ||
       window.location.search.includes('type=recovery'));
 
-  if (!user || !isOwner || authInitError || isPasswordRecovery || isResetPath) {
+  if (!user || user.isAnonymous || authInitError || isPasswordRecovery || isResetPath) {
     if (
       typeof window !== 'undefined' &&
       window.location.pathname !== '/login' &&
@@ -330,7 +330,7 @@ export default function App() {
     return (
       <ErrorBoundary
         sectionName="login-page"
-        sectionTitle="شاشة تسجيل دخول المؤسس"
+        sectionTitle="شاشة تسجيل دخول المسوق"
         sectionDescription="تعذر عرض واجهة تسجيل الدخول بالكامل مؤقتاً. اضغط إعادة المحاولة للمتابعة."
       >
         <LoginPage

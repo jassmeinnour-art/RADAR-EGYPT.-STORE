@@ -3,7 +3,9 @@ import {
   User, 
   onAuthStateChanged, 
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  updateProfile as fbUpdateProfile,
   signOut as fbSignOut 
 } from 'firebase/auth';
 import { 
@@ -33,9 +35,11 @@ import {
   isSupabaseConfigured,
   supabaseClient,
   setSupabaseActiveEmail,
+  setSupabaseActiveUserId,
   setSupabaseSession,
   getActiveSupabaseSession,
   signInWithSupabasePassword,
+  signUpWithSupabasePassword,
   signOutSupabase,
 } from '../lib/supabase';
 import { dataCache } from '../utils/dataCache';
@@ -80,6 +84,11 @@ interface AuthContextType {
   currentDomain: string;
   domainInfo: ReturnType<typeof getFirebaseDomainInfo>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    options?: { displayName?: string; storeName?: string }
+  ) => Promise<{ needsEmailConfirmation?: boolean }>;
   sendPasswordReset: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
   isFounderMode: boolean;
@@ -102,6 +111,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const OWNER_EMAIL = 'jassmeinnour@gmail.com';
 export const FOUNDER_EMAIL = 'jassmeinnour@gmail.com';
 const SESSION_EMAIL_OVERRIDE_KEY = 'merchant_radar_session_email_override';
+const SESSION_UID_OVERRIDE_KEY = 'merchant_radar_session_uid_override';
 const PROFILE_CACHE_KEY_PREFIX = 'merchant_radar_profile_v2_';
 
 function getSessionEmailOverride(): string | null {
@@ -118,6 +128,18 @@ function setSessionEmailOverride(email: string | null): void {
       localStorage.setItem(SESSION_EMAIL_OVERRIDE_KEY, email.trim().toLowerCase());
     } else {
       localStorage.removeItem(SESSION_EMAIL_OVERRIDE_KEY);
+    }
+  } catch {
+    // safe
+  }
+}
+
+function setSessionUidOverride(uid: string | null): void {
+  try {
+    if (uid) {
+      localStorage.setItem(SESSION_UID_OVERRIDE_KEY, uid.trim());
+    } else {
+      localStorage.removeItem(SESSION_UID_OVERRIDE_KEY);
     }
   } catch {
     // safe
@@ -214,10 +236,11 @@ function isFounderEmail(email?: string | null): boolean {
 function supabaseUserToAuthUser(sbUser: any): User {
   const email = (sbUser?.email || '').trim().toLowerCase();
   const metaName = sbUser?.user_metadata?.display_name || sbUser?.user_metadata?.full_name;
+  const fallbackName = email === OWNER_EMAIL ? 'ياسمين نور — المؤسس' : email.split('@')[0] || 'مسوق رادار';
   return {
     uid: sbUser?.id || `sb_${Date.now()}`,
     email: email || null,
-    displayName: metaName || 'ياسمين نور — المؤسس',
+    displayName: metaName || fallbackName,
     photoURL: sbUser?.user_metadata?.avatar_url || '',
     isAnonymous: false,
     emailVerified: Boolean(sbUser?.email_confirmed_at || true),
@@ -233,31 +256,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       if (isLoginPathname()) {
         setSupabaseActiveEmail(null);
+        setSupabaseActiveUserId(null);
         return null;
       }
       if (isSupabaseConfigured) {
         const persisted = readPersistedSupabaseSession();
         const persistedEmail = String(persisted?.user?.email || '').trim().toLowerCase();
-        if (persisted?.access_token && persisted?.user && isFounderEmail(persistedEmail)) {
+        if (persisted?.access_token && persisted?.user && persistedEmail) {
           setSupabaseSession(persisted);
           const mapped = supabaseUserToAuthUser(persisted.user);
+          setSupabaseActiveUserId(mapped.uid);
           setSessionEmailOverride(mapped.email || null);
+          setSessionUidOverride(mapped.uid);
           return mapped;
         }
         setSupabaseSession(null);
         setSupabaseActiveEmail(null);
+        setSupabaseActiveUserId(null);
         return null;
       }
       const initial = auth?.currentUser || null;
       const initialEmail = String(initial?.email || getSessionEmailOverride() || '').trim().toLowerCase();
-      if (initial && !initial.isAnonymous && isFounderEmail(initialEmail)) {
+      if (initial && !initial.isAnonymous && initialEmail) {
         setSupabaseActiveEmail(initialEmail);
+        setSupabaseActiveUserId(initial.uid);
+        setSessionUidOverride(initial.uid);
         return initial;
       }
       setSupabaseActiveEmail(null);
+      setSupabaseActiveUserId(null);
       return null;
     } catch {
       setSupabaseActiveEmail(null);
+      setSupabaseActiveUserId(null);
       return null;
     }
   });
@@ -267,31 +298,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isSupabaseConfigured) {
         const persisted = readPersistedSupabaseSession();
         const verifiedEmail = String(persisted?.user?.email || '').trim().toLowerCase();
-        if (!persisted?.user || !isFounderEmail(verifiedEmail)) return null;
+        if (!persisted?.user || !verifiedEmail) return null;
+        const founder = isFounderEmail(verifiedEmail);
+        const metaName = persisted.user.user_metadata?.display_name || persisted.user.user_metadata?.full_name;
         return {
           uid: persisted.user.id,
-          displayName: 'ياسمين نور — المؤسس',
+          displayName: metaName || (founder ? 'ياسمين نور — المؤسس' : verifiedEmail.split('@')[0] || 'مسوق رادار'),
           email: verifiedEmail,
-          storeName: persisted.user.user_metadata?.store_name || 'الإدارة العامة — رادار التاجر مصر',
+          storeName:
+            persisted.user.user_metadata?.store_name ||
+            (founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: 'super_admin',
+          role: founder ? 'super_admin' : 'marketer',
           sessionCount: 1,
         };
       }
       const initial = auth?.currentUser || null;
       const initialEmail = String(initial?.email || getSessionEmailOverride() || '').trim().toLowerCase();
-      if (!initial || initial.isAnonymous || !isFounderEmail(initialEmail)) return null;
+      if (!initial || initial.isAnonymous || !initialEmail) return null;
+      const founder = isFounderEmail(initialEmail);
       const cached = getCachedUserProfile(initial.uid);
-      if (cached) return { ...cached, role: 'super_admin', email: OWNER_EMAIL };
+      if (cached) return { ...cached, role: founder ? 'super_admin' : (cached.role || 'marketer'), email: initialEmail };
       return {
         uid: initial.uid,
-        displayName: 'ياسمين نور — المؤسس',
-        email: OWNER_EMAIL,
-        storeName: 'الإدارة العامة — رادار التاجر مصر',
+        displayName: initial.displayName || (founder ? 'ياسمين نور — المؤسس' : initialEmail.split('@')[0] || 'مسوق رادار'),
+        email: initialEmail,
+        storeName: founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار',
         city: 'القاهرة',
         preferredCurrency: 'EGP',
-        role: 'super_admin',
+        role: founder ? 'super_admin' : 'marketer',
         sessionCount: 1,
       };
     } catch {
@@ -384,7 +420,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const storedEmailOverride = explicitEmailOverride || getSessionEmailOverride();
     const resolvedEmail = currentUser.email || storedEmailOverride || '';
     const isOwnerAccount = !currentUser.isAnonymous && resolvedEmail.trim().toLowerCase() === OWNER_EMAIL;
+    const defaultMarketerName = resolvedEmail ? resolvedEmail.split('@')[0] : 'مسوق رادار';
     setSupabaseActiveEmail(resolvedEmail || null);
+    setSupabaseActiveUserId(currentUser.uid);
+    setSessionUidOverride(currentUser.uid);
 
     // 1. Instant optimistic profile from cache or user object - 0ms UI blocking
     const cached = getCachedUserProfile(currentUser.uid);
@@ -394,7 +433,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: explicitEmailOverride || cached.email || resolvedEmail,
         displayName: isOwnerAccount
           ? 'ياسمين نور (مالكة المنظومة 👑)'
-          : cached.displayName || 'تاجر مصري معتمد',
+          : cached.displayName || currentUser.displayName || defaultMarketerName,
+        role: isOwnerAccount ? 'super_admin' : (cached.role || 'marketer'),
       };
       setProfile(updatedCached);
       setSessionData({
@@ -410,12 +450,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         uid: currentUser.uid,
         displayName: isOwnerAccount
           ? 'ياسمين نور (مالكة المنظومة 👑)'
-          : currentUser.displayName || (currentUser.isAnonymous ? 'تاجر تجريبي' : 'تاجر مصري معتمد'),
+          : currentUser.displayName || defaultMarketerName,
         email: resolvedEmail,
         photoURL: currentUser.photoURL || '',
-        storeName: customStoreName || (isOwnerAccount ? 'الإدارة العامة — رادار التاجر مصر' : 'متجر التاجر المصري'),
+        storeName: customStoreName || (isOwnerAccount ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
         city: 'القاهرة',
         preferredCurrency: 'EGP',
+        role: isOwnerAccount ? 'super_admin' : 'marketer',
         sessionCount: 1,
       };
       setProfile(fastInitial);
@@ -468,11 +509,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uid: currentUser.uid,
           displayName: finalIsOwner
             ? 'ياسمين نور (مالكة المنظومة 👑)'
-            : existingProfileData.displayName || currentUser.displayName || 'تاجر مصري معتمد',
+            : existingProfileData.displayName || currentUser.displayName || defaultMarketerName,
           email: finalEmail,
           photoURL: existingProfileData.photoURL || currentUser.photoURL || '',
-          storeName: customStoreName || existingProfileData.storeName || 'متجر التاجر المصري',
-          role: finalIsOwner ? 'super_admin' : (existingProfileData.role || 'merchant'),
+          storeName: customStoreName || existingProfileData.storeName || 'مساحة المسوق — رادار',
+          role: finalIsOwner ? 'super_admin' : (existingProfileData.role || 'marketer'),
           sessionCount: sessionCount,
           lastLoginAt: serverTimestamp(),
           lastSeenAt: serverTimestamp(),
@@ -496,13 +537,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uid: currentUser.uid,
           displayName: isOwnerAccount
             ? 'ياسمين نور (مالكة المنظومة 👑)'
-            : currentUser.displayName || (currentUser.isAnonymous ? 'تاجر تجريبي' : 'تاجر مصري معتمد'),
+            : currentUser.displayName || defaultMarketerName,
           email: resolvedEmail,
           photoURL: currentUser.photoURL || '',
-          storeName: customStoreName || (isOwnerAccount ? 'الإدارة العامة — رادار التاجر مصر' : 'متجر التاجر المصري'),
+          storeName: customStoreName || (isOwnerAccount ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: isOwnerAccount ? 'super_admin' : 'merchant',
+          role: isOwnerAccount ? 'super_admin' : 'marketer',
           sessionCount: 1,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -573,20 +614,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const applySupabaseSession = (session: any) => {
         if (!isMounted) return;
         const verifiedEmail = String(session?.user?.email || '').trim().toLowerCase();
-        if (session?.user && session?.access_token && isFounderEmail(verifiedEmail)) {
+        if (session?.user && session?.access_token && verifiedEmail) {
           setSupabaseSession(session);
           const mappedUser = supabaseUserToAuthUser(session.user);
+          const founder = isFounderEmail(verifiedEmail);
+          setSupabaseActiveEmail(verifiedEmail);
+          setSupabaseActiveUserId(mappedUser.uid);
           setSessionEmailOverride(verifiedEmail);
+          setSessionUidOverride(mappedUser.uid);
+          dataCache.invalidate();
           setUser(mappedUser);
           const shortTimestamp = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+          const metaName = session.user.user_metadata?.display_name || session.user.user_metadata?.full_name;
           setProfile({
             uid: mappedUser.uid,
-            displayName: 'ياسمين نور — المؤسس',
+            displayName: metaName || (founder ? 'ياسمين نور — المؤسس' : verifiedEmail.split('@')[0] || 'مسوق رادار'),
             email: verifiedEmail,
-            storeName: session.user.user_metadata?.store_name || 'الإدارة العامة — رادار التاجر مصر',
+            storeName:
+              session.user.user_metadata?.store_name ||
+              (founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
             city: 'القاهرة',
             preferredCurrency: 'EGP',
-            role: 'super_admin',
+            role: founder ? 'super_admin' : 'marketer',
             sessionCount: 1,
           });
           setSessionData({
@@ -598,13 +647,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isOnline: true,
           });
         } else {
-          if (session?.user && !isFounderEmail(verifiedEmail)) {
-            signOutSupabase().catch(() => {});
-            setLoginError('الدخول مقتصر على حساب المؤسس فقط (jassmeinnour@gmail.com).');
-          }
           setSupabaseSession(null);
           setSupabaseActiveEmail(null);
+          setSupabaseActiveUserId(null);
           setSessionEmailOverride(null);
+          setSessionUidOverride(null);
           setUser(null);
           setProfile(null);
           setSessionData(null);
@@ -673,15 +720,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubscribe = onAuthStateChanged(auth, (currentUser) => {
         clearTimeout(splashTimeout);
         const fbEmail = String(currentUser?.email || '').trim().toLowerCase();
-        if (currentUser && !currentUser.isAnonymous && isFounderEmail(fbEmail)) {
+        if (currentUser && !currentUser.isAnonymous && fbEmail) {
+          setSupabaseActiveEmail(fbEmail);
+          setSupabaseActiveUserId(currentUser.uid);
+          setSessionUidOverride(currentUser.uid);
           setUser(currentUser);
           syncUserSession(currentUser);
         } else {
-          if (currentUser && !isFounderEmail(fbEmail)) {
-            fbSignOut(auth).catch(() => {});
-          }
           setSupabaseActiveEmail(null);
+          setSupabaseActiveUserId(null);
           setSessionEmailOverride(null);
+          setSessionUidOverride(null);
           setUser(null);
           setProfile(null);
           setSessionData(null);
@@ -734,18 +783,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => clearInterval(interval);
   }, [user]);
 
-  // Founder-only Email & Password Sign-In (jassmeinnour@gmail.com ONLY)
+  // Multi-Marketer Email & Password Sign-In (Supabase Auth primary, Firebase fallback)
   const signInWithEmail = async (email: string, pass: string) => {
     setLoginError(null);
     setAuthErrorCode(null);
     setIsUnauthorizedDomain(false);
     const cleanEmail = email.trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    if (!isFounderEmail(cleanEmail)) {
-      const msg = 'الدخول مقتصر على حساب المؤسس فقط (jassmeinnour@gmail.com) — التجار سجلات بيانات يديرها المؤسس.';
-      setSessionEmailOverride(null);
-      setSupabaseSession(null);
-      setSupabaseActiveEmail(null);
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      const msg = 'يرجى إدخال بريد إلكتروني صحيح.';
       setLoginError(msg);
       throw new Error(msg);
     }
@@ -754,33 +801,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const { data, error } = await signInWithSupabasePassword(cleanEmail, pass);
         if (error || !data?.session || !data?.user) {
-          const msg = 'الإيميل أو كلمة المرور غلط';
+          const errStr = String(error?.message || '').toLowerCase();
+          const msg = errStr.includes('email not confirmed')
+            ? 'يرجى تأكيد بريدك الإلكتروني من الرابط المرسل إليك أولاً قبل تسجيل الدخول.'
+            : 'الإيميل أو كلمة المرور غلط';
           setSessionEmailOverride(null);
+          setSessionUidOverride(null);
           setSupabaseSession(null);
+          setSupabaseActiveUserId(null);
           setLoginError(msg);
           throw new Error(msg);
         }
         const verifiedEmail = (data.user.email || cleanEmail).trim().toLowerCase();
-        if (!isFounderEmail(verifiedEmail)) {
-          await signOutSupabase();
-          const msg = 'الدخول مقتصر على حساب المؤسس فقط (jassmeinnour@gmail.com).';
-          setLoginError(msg);
-          throw new Error(msg);
-        }
+        const founder = isFounderEmail(verifiedEmail);
         setSupabaseSession(data.session);
         const mappedUser = supabaseUserToAuthUser(data.user);
         setSessionEmailOverride(verifiedEmail);
+        setSessionUidOverride(mappedUser.uid);
         setSupabaseActiveEmail(verifiedEmail);
+        setSupabaseActiveUserId(mappedUser.uid);
+        dataCache.invalidate();
         setUser(mappedUser);
         const shortTimestamp = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+        const metaName = data.user.user_metadata?.display_name || data.user.user_metadata?.full_name;
         setProfile({
           uid: mappedUser.uid,
-          displayName: 'ياسمين نور — المؤسس',
+          displayName: metaName || (founder ? 'ياسمين نور — المؤسس' : verifiedEmail.split('@')[0] || 'مسوق رادار'),
           email: verifiedEmail,
-          storeName: data.user.user_metadata?.store_name || 'الإدارة العامة — رادار التاجر مصر',
+          storeName:
+            data.user.user_metadata?.store_name ||
+            (founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: 'super_admin',
+          role: founder ? 'super_admin' : 'marketer',
           sessionCount: 1,
         });
         setSessionData({
@@ -803,38 +856,151 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await signInWithEmailAndPassword(auth, cleanEmail, pass);
       if (res.user) {
         const verifiedEmail = (res.user.email || cleanEmail).trim().toLowerCase();
-        if (!isFounderEmail(verifiedEmail)) {
-          await fbSignOut(auth).catch(() => {});
-          const msg = 'الدخول مقتصر على حساب المؤسس فقط (jassmeinnour@gmail.com).';
-          setLoginError(msg);
-          throw new Error(msg);
-        }
         setSessionEmailOverride(verifiedEmail);
+        setSessionUidOverride(res.user.uid);
         setSupabaseActiveEmail(verifiedEmail);
+        setSupabaseActiveUserId(res.user.uid);
+        dataCache.invalidate();
         setUser(res.user);
         syncUserSession(res.user, undefined, verifiedEmail);
       }
     } catch (error: unknown) {
       setSessionEmailOverride(null);
+      setSessionUidOverride(null);
+      setSupabaseActiveUserId(null);
       handleAuthError(error, 'الإيميل أو كلمة المرور غلط');
       throw new Error('الإيميل أو كلمة المرور غلط');
     }
   };
 
-  // Password Reset (Founder only)
+  // Multi-Marketer Sign-Up (Supabase Auth primary, Firebase fallback)
+  const signUpWithEmail = async (
+    email: string,
+    pass: string,
+    options?: { displayName?: string; storeName?: string }
+  ): Promise<{ needsEmailConfirmation?: boolean }> => {
+    setLoginError(null);
+    setAuthErrorCode(null);
+    setIsUnauthorizedDomain(false);
+    const cleanEmail = email.trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      const msg = 'يرجى إدخال بريد إلكتروني صحيح.';
+      setLoginError(msg);
+      throw new Error(msg);
+    }
+    if (!pass || pass.length < 6) {
+      const msg = 'كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.';
+      setLoginError(msg);
+      throw new Error(msg);
+    }
+
+    const displayName = options?.displayName?.trim() || cleanEmail.split('@')[0] || 'مسوق رادار';
+    const storeName = options?.storeName?.trim() || 'مساحة المسوق — رادار';
+
+    if (isSupabaseConfigured && supabaseClient) {
+      const { data, error } = await signUpWithSupabasePassword(cleanEmail, pass, {
+        display_name: displayName,
+        store_name: storeName,
+        role: isFounderEmail(cleanEmail) ? 'super_admin' : 'marketer',
+      });
+
+      if (error) {
+        const rawErr = String(error.message || '').toLowerCase();
+        let friendly = error.message || 'تعذر إنشاء حساب المسوق.';
+        if (rawErr.includes('already registered') || rawErr.includes('already exists') || rawErr.includes('user_already_exists')) {
+          friendly = 'هذا البريد الإلكتروني مسجل بالفعل. يرجى التبديل لتبويب تسجيل الدخول.';
+        } else if (rawErr.includes('password') && rawErr.includes('6')) {
+          friendly = 'كلمة المرور ضعيفة. يجب أن تتكون من 6 خانات على الأقل.';
+        } else if (rawErr.includes('invalid') && rawErr.includes('email')) {
+          friendly = 'صيغة البريد الإلكتروني غير صالحة.';
+        }
+        setLoginError(friendly);
+        throw new Error(friendly);
+      }
+
+      if (data?.session && data?.user) {
+        const verifiedEmail = (data.user.email || cleanEmail).trim().toLowerCase();
+        const founder = isFounderEmail(verifiedEmail);
+        setSupabaseSession(data.session);
+        const mappedUser = supabaseUserToAuthUser(data.user);
+        setSessionEmailOverride(verifiedEmail);
+        setSessionUidOverride(mappedUser.uid);
+        setSupabaseActiveEmail(verifiedEmail);
+        setSupabaseActiveUserId(mappedUser.uid);
+        dataCache.invalidate();
+        setUser(mappedUser);
+        const shortTimestamp = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+        setProfile({
+          uid: mappedUser.uid,
+          displayName,
+          email: verifiedEmail,
+          storeName,
+          city: 'القاهرة',
+          preferredCurrency: 'EGP',
+          role: founder ? 'super_admin' : 'marketer',
+          sessionCount: 1,
+        });
+        setSessionData({
+          sessionId: `sb_${mappedUser.uid.slice(0, 6)}`,
+          lastLoginAt: shortTimestamp,
+          lastSeenAt: shortTimestamp,
+          sessionCount: 1,
+          deviceInfo: typeof navigator !== 'undefined' ? (navigator.platform || 'متصفح الويب') : 'متصفح الويب',
+          isOnline: true,
+        });
+        return { needsEmailConfirmation: false };
+      }
+
+      if (data?.user && !data?.session) {
+        return { needsEmailConfirmation: true };
+      }
+
+      return { needsEmailConfirmation: false };
+    }
+
+    try {
+      const res = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
+      if (res.user) {
+        try {
+          await fbUpdateProfile(res.user, { displayName });
+        } catch {
+          // non-blocking
+        }
+        const verifiedEmail = (res.user.email || cleanEmail).trim().toLowerCase();
+        setSessionEmailOverride(verifiedEmail);
+        setSessionUidOverride(res.user.uid);
+        setSupabaseActiveEmail(verifiedEmail);
+        setSupabaseActiveUserId(res.user.uid);
+        dataCache.invalidate();
+        setUser(res.user);
+        syncUserSession(res.user, storeName, verifiedEmail);
+      }
+      return { needsEmailConfirmation: false };
+    } catch (error: unknown) {
+      const friendly = handleAuthError(error, 'تعذر إنشاء الحساب الجديد.');
+      throw new Error(friendly);
+    }
+  };
+
+  // Password Reset (Any registered marketer email)
   const sendPasswordReset = async (email: string) => {
     setLoginError(null);
     setAuthErrorCode(null);
     const cleanEmail = email.trim().toLowerCase();
-    if (!isFounderEmail(cleanEmail)) {
-      const msg = 'استعادة كلمة المرور متاحة لحساب المؤسس فقط (jassmeinnour@gmail.com).';
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!cleanEmail || !emailRegex.test(cleanEmail)) {
+      const msg = 'يرجى إدخال بريد إلكتروني صحيح لاستعادة كلمة المرور.';
       setLoginError(msg);
       throw new Error(msg);
     }
     try {
       if (isSupabaseConfigured && supabaseClient) {
+        const redirectTo =
+          typeof window !== 'undefined' ? `${window.location.origin}/login` : 'https://radaregypt.store/login';
         const { error } = await supabaseClient.auth.resetPasswordForEmail(cleanEmail, {
-          redirectTo: 'https://radaregypt.store/login',
+          redirectTo,
         });
         if (error) throw error;
         return;
@@ -854,9 +1020,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.removeItem('radar_founder_mode');
         localStorage.removeItem('founder_mode_active');
         setSessionEmailOverride(null);
+        setSessionUidOverride(null);
       } catch {}
 
       setSupabaseActiveEmail(null);
+      setSupabaseActiveUserId(null);
       setRawFounderMode(false);
       dataCache.invalidate();
 
@@ -972,6 +1140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentDomain,
         domainInfo,
         signInWithEmail,
+        signUpWithEmail,
         sendPasswordReset,
         signOut,
         updateStoreProfile,
@@ -1002,6 +1171,7 @@ const FALLBACK_AUTH_CONTEXT: AuthContextType = {
   currentDomain: typeof window !== 'undefined' ? window.location.hostname : '',
   domainInfo: getFirebaseDomainInfo(),
   signInWithEmail: async () => {},
+  signUpWithEmail: async () => ({ needsEmailConfirmation: false }),
   sendPasswordReset: async () => {},
   signOut: async () => {},
   updateStoreProfile: async () => {},

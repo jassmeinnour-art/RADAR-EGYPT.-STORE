@@ -83,7 +83,14 @@ export function resolvePathToTab(rawPath: string): WorkspaceTab {
   if (normalized === '/gmail-sync') return 'traders_sync';
   if (normalized === '/settings/layout') return 'layout_settings';
   if (normalized === '/settings/dark-theme' || normalized === '/settings/dark-mode') return 'dark_palette_settings';
-  if (normalized === '/settings' || normalized === '/account-settings') return 'account_settings';
+  if (
+    normalized === '/settings' ||
+    normalized === '/account-settings' ||
+    normalized === '/account' ||
+    normalized === '/my-account'
+  ) {
+    return 'account_settings';
+  }
   if (normalized === '/help') return 'help';
   return 'not_found';
 }

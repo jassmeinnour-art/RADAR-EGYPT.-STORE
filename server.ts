@@ -3471,13 +3471,262 @@ async function fetchStoreCredsFromFirestoreServer(
   }
 }
 
+interface AuthenticatedMarketer {
+  uid: string;
+  email: string;
+  accessToken: string;
+}
+
+interface MarketerSpApiSettingsRecord {
+  userId: string;
+  email: string;
+  keyMode: 'shared' | 'custom';
+  clientId: string;
+  encryptedClientSecret: string;
+  applicationId: string;
+  marketplaceId: string;
+  iamArn: string;
+  region: string;
+  updatedAt: string;
+}
+
+const verifiedMarketerTokenCache = new Map<
+  string,
+  { uid: string; email: string; expiresAt: number }
+>();
+
+const marketerSpApiStore = new Map<string, MarketerSpApiSettingsRecord>();
+
+function getServerSupabaseConfig(): { url: string; anonKey: string } {
+  const url = String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const anonKey = String(
+    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || ''
+  ).trim();
+  return { url, anonKey };
+}
+
+function maskSecretForDisplay(val?: string | null): string {
+  const clean = String(val || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return '••••••••';
+  return `${clean.slice(0, 4)}••••••••${clean.slice(-4)}`;
+}
+
+async function resolveAuthenticatedMarketer(
+  req: express.Request
+): Promise<AuthenticatedMarketer | null> {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+  const token = bearerMatch ? bearerMatch[1].trim() : '';
+  const xUserId = String(req.headers['x-user-id'] || '').trim();
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
+  const isRemoteSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+  if (token) {
+    if (isRemoteSupabaseConfigured && !token.startsWith('local_')) {
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const cached = verifiedMarketerTokenCache.get(tokenHash);
+      if (cached && cached.expiresAt > Date.now()) {
+        return { uid: cached.uid, email: cached.email, accessToken: token };
+      }
+
+      try {
+        const verifyRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            apikey: supabaseAnonKey,
+          },
+        });
+        if (verifyRes.ok) {
+          const userData = (await verifyRes.json()) as any;
+          const uid = String(userData?.id || '').trim();
+          const email = String(userData?.email || '').trim().toLowerCase();
+          if (uid) {
+            verifiedMarketerTokenCache.set(tokenHash, {
+              uid,
+              email,
+              expiresAt: Date.now() + 5 * 60 * 1000,
+            });
+            return { uid, email, accessToken: token };
+          }
+        }
+      } catch {
+        // Ignore transient verification error and evaluate fallback safely below
+      }
+      return null;
+    }
+
+    if (!isRemoteSupabaseConfigured && xUserId) {
+      return { uid: xUserId, email: '', accessToken: token };
+    }
+  }
+
+  // Only allow x-user-id header without Bearer token in unconfigured local preview mode
+  if (!isRemoteSupabaseConfigured && xUserId && /^[a-zA-Z0-9._:-]{3,128}$/.test(xUserId)) {
+    return { uid: xUserId, email: '', accessToken: '' };
+  }
+
+  return null;
+}
+
+async function requireAuthenticatedMarketer(
+  req: express.Request,
+  res: express.Response
+): Promise<AuthenticatedMarketer | null> {
+  const marketer = await resolveAuthenticatedMarketer(req);
+  if (!marketer) {
+    res.status(401).json({
+      success: false,
+      error: 'unauthorized',
+      message: 'يرجى تسجيل الدخول بحساب المسوق للوصول إلى هذه البيانات.',
+    });
+    return null;
+  }
+  return marketer;
+}
+
+async function getMarketerSpApiSettingsServer(
+  userId?: string,
+  accessToken?: string
+): Promise<MarketerSpApiSettingsRecord | null> {
+  const cleanUid = String(userId || '').trim();
+  if (!cleanUid) return null;
+
+  const existing = marketerSpApiStore.get(cleanUid);
+  if (existing) return existing;
+
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
+  if (supabaseUrl && supabaseAnonKey && accessToken && !accessToken.startsWith('local_')) {
+    try {
+      const res = await fetch(
+        `${supabaseUrl}/rest/v1/marketer_sp_api_settings?user_id=eq.${encodeURIComponent(cleanUid)}&select=*&limit=1`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            apikey: supabaseAnonKey,
+            Accept: 'application/json',
+          },
+        }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as any[];
+        if (Array.isArray(rows) && rows.length > 0) {
+          const row = rows[0];
+          const record: MarketerSpApiSettingsRecord = {
+            userId: cleanUid,
+            email: '',
+            keyMode: row.key_mode === 'custom' ? 'custom' : 'shared',
+            clientId: String(row.client_id || '').trim(),
+            encryptedClientSecret: row.client_secret
+              ? encryptServerLwaRefreshToken(String(row.client_secret))
+              : '',
+            applicationId: String(row.application_id || '').trim(),
+            marketplaceId: String(row.marketplace_id || 'ARBP9OOSHTCHU').trim(),
+            iamArn: String(row.iam_arn || '').trim(),
+            region: String(row.region || 'eu-west-1').trim(),
+            updatedAt: String(row.updated_at || new Date().toISOString()),
+          };
+          marketerSpApiStore.set(cleanUid, record);
+          return record;
+        }
+      }
+    } catch {
+      // Non-fatal if table does not exist yet
+    }
+  }
+
+  return null;
+}
+
+async function saveMarketerSpApiSettingsServer(
+  marketer: AuthenticatedMarketer,
+  payload: {
+    keyMode?: string;
+    clientId?: string;
+    clientSecret?: string;
+    applicationId?: string;
+    marketplaceId?: string;
+    iamArn?: string;
+    region?: string;
+  }
+): Promise<MarketerSpApiSettingsRecord> {
+  const prev = await getMarketerSpApiSettingsServer(marketer.uid, marketer.accessToken);
+  const keyMode: 'shared' | 'custom' = payload.keyMode === 'custom' ? 'custom' : 'shared';
+  const rawSecret = String(payload.clientSecret || '').trim();
+  const isMaskedOrEmpty = !rawSecret || rawSecret.includes('••••');
+  const encryptedClientSecret = isMaskedOrEmpty
+    ? prev?.encryptedClientSecret || ''
+    : encryptServerLwaRefreshToken(rawSecret);
+
+  const record: MarketerSpApiSettingsRecord = {
+    userId: marketer.uid,
+    email: marketer.email,
+    keyMode,
+    clientId: String(payload.clientId ?? prev?.clientId ?? '').trim(),
+    encryptedClientSecret,
+    applicationId: String(payload.applicationId ?? prev?.applicationId ?? '').trim(),
+    marketplaceId:
+      String(payload.marketplaceId ?? prev?.marketplaceId ?? AMAZON_SP_API_CONFIG.DEFAULT_MARKETPLACE_ID).trim() ||
+      'ARBP9OOSHTCHU',
+    iamArn: String(payload.iamArn ?? prev?.iamArn ?? '').trim(),
+    region:
+      String(payload.region ?? prev?.region ?? AMAZON_SP_API_CONFIG.DEFAULT_REGION).trim() ||
+      'eu-west-1',
+    updatedAt: new Date().toISOString(),
+  };
+
+  marketerSpApiStore.set(marketer.uid, record);
+
+  const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
+  if (
+    supabaseUrl &&
+    supabaseAnonKey &&
+    marketer.accessToken &&
+    !marketer.accessToken.startsWith('local_')
+  ) {
+    try {
+      await fetch(`${supabaseUrl}/rest/v1/marketer_sp_api_settings?on_conflict=user_id`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${marketer.accessToken}`,
+          apikey: supabaseAnonKey,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          user_id: marketer.uid,
+          key_mode: record.keyMode,
+          client_id: record.clientId,
+          client_secret: record.encryptedClientSecret,
+          application_id: record.applicationId,
+          marketplace_id: record.marketplaceId,
+          iam_arn: record.iamArn,
+          region: record.region,
+          updated_at: record.updatedAt,
+        }),
+      });
+    } catch {
+      // Non-fatal when running in local/in-memory mode
+    }
+  }
+
+  return record;
+}
+
 /**
  * Resolves Multi-Tenant Amazon SP-API credentials:
- * - Developer App Keys (`AMAZON_CLIENT_ID`, `AMAZON_CLIENT_SECRET`, `AMAZON_APP_ID`): From request or server environment
+ * - Supports Shared Platform Keys (`keyMode: 'shared'`) OR Marketer Custom App Keys (`keyMode: 'custom'`)
  * - Merchant Store Keys (`AMAZON_REFRESH_TOKEN` & `SELLER_ID`): From request -> Firestore -> env fallback
  */
 async function resolveMultiTenantAmazonSpApiCredentials(params: {
   merchantId?: string;
+  userId?: string;
+  accessToken?: string;
+  providedKeyMode?: string;
   providedClientId?: string;
   providedClientSecret?: string;
   providedApplicationId?: string;
@@ -3487,30 +3736,57 @@ async function resolveMultiTenantAmazonSpApiCredentials(params: {
   providedMarketplaceId?: string;
   providedTokenSource?: string;
 }): Promise<ServerResolvedMultiTenantAmazonCreds> {
-  // 1. Production App Credentials from request or Server Env
-  const clientId = (
-    params.providedClientId ||
+  const savedMarketerSettings = params.userId
+    ? await getMarketerSpApiSettingsServer(params.userId, params.accessToken)
+    : null;
+
+  const sharedClientId = (
     process.env.AMAZON_CLIENT_ID ||
     process.env.LWA_CLIENT_ID ||
     AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID
   ).trim();
-  const clientSecret = (
-    params.providedClientSecret ||
+  const sharedClientSecret = (
     process.env.AMAZON_CLIENT_SECRET ||
     process.env.LWA_CLIENT_SECRET ||
     AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_SECRET
   ).trim();
-  const applicationId = (
-    params.providedApplicationId ||
+  const sharedApplicationId = (
     process.env.AMAZON_APP_ID ||
     process.env.AMAZON_APPLICATION_ID ||
     process.env.SP_API_APP_ID ||
     AMAZON_SP_API_CONFIG.DEFAULT_APP_ID
   ).trim();
 
+  const savedSecretPlain = savedMarketerSettings?.encryptedClientSecret
+    ? decryptServerLwaRefreshToken(savedMarketerSettings.encryptedClientSecret)
+    : '';
+
+  const requestedMode =
+    params.providedKeyMode === 'custom'
+      ? 'custom'
+      : params.providedKeyMode === 'shared'
+      ? 'shared'
+      : savedMarketerSettings?.keyMode ||
+        (params.providedClientId && params.providedClientSecret ? 'custom' : 'shared');
+
+  const clientId =
+    requestedMode === 'custom'
+      ? (params.providedClientId || savedMarketerSettings?.clientId || sharedClientId).trim()
+      : (sharedClientId || params.providedClientId || '').trim();
+
+  const clientSecret =
+    requestedMode === 'custom'
+      ? (params.providedClientSecret || savedSecretPlain || sharedClientSecret).trim()
+      : (sharedClientSecret || params.providedClientSecret || '').trim();
+
+  const applicationId =
+    requestedMode === 'custom'
+      ? (params.providedApplicationId || savedMarketerSettings?.applicationId || sharedApplicationId).trim()
+      : (sharedApplicationId || params.providedApplicationId || '').trim();
+
   let rawStoreRefreshToken = (params.providedRefreshToken || '').trim();
   let storeSellerId = (params.providedSellerId || '').trim();
-  let storeRegion = (params.providedRegion || '').trim();
+  let storeRegion = (params.providedRegion || savedMarketerSettings?.region || '').trim();
   let fromFirestoreDirect = false;
 
   // 2. If store Refresh Token or Seller ID not already resolved, fetch directly from Firestore for merchantId
@@ -3549,6 +3825,7 @@ async function resolveMultiTenantAmazonSpApiCredentials(params: {
   const finalRegion = (storeRegion || AMAZON_SP_API_CONFIG.DEFAULT_REGION || 'eu-west-1').trim();
   const finalMarketplaceId = (
     params.providedMarketplaceId ||
+    savedMarketerSettings?.marketplaceId ||
     process.env.AMAZON_MARKETPLACE_ID ||
     AMAZON_SP_API_CONFIG.DEFAULT_MARKETPLACE_ID ||
     'ARBP9OOSHTCHU'
@@ -4365,8 +4642,12 @@ const handleAmazonLwaTokenExchange = async (req: express.Request, res: express.R
   const region = String(body.region || query.region || req.headers['x-amz-region'] || '');
   const forceRefresh = Boolean(body.forceRefresh || query.forceRefresh === 'true');
 
+  const marketer = await resolveAuthenticatedMarketer(req);
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId,
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(body.keyMode || ''),
     providedClientId: clientId,
     providedClientSecret: clientSecret,
     providedApplicationId: String(body.applicationId || req.headers['x-amz-app-id'] || ''),
@@ -4422,8 +4703,13 @@ const handleAmazonLwaTokenExchange = async (req: express.Request, res: express.R
 app.all('/api/amazon/lwa/token-exchange', handleAmazonLwaTokenExchange);
 app.all('/api/v1/amazon/lwa/token-exchange', handleAmazonLwaTokenExchange);
 
-// Public non-secret OAuth Client ID & App ID status endpoint (reads Production keys from server Environment Variables)
-app.get('/api/amazon/sp-api/oauth-config', (_req, res) => {
+// Public non-secret OAuth Client ID & App ID status endpoint (supports marketer custom app or shared platform keys)
+app.get('/api/amazon/sp-api/oauth-config', async (req, res) => {
+  const marketer = await resolveAuthenticatedMarketer(req);
+  const marketerSettings = marketer
+    ? await getMarketerSpApiSettingsServer(marketer.uid, marketer.accessToken)
+    : null;
+
   const rawClientId = (
     process.env.AMAZON_CLIENT_ID ||
     process.env.LWA_CLIENT_ID ||
@@ -4431,7 +4717,7 @@ app.get('/api/amazon/sp-api/oauth-config', (_req, res) => {
     AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID ||
     ''
   ).trim();
-  const clientId = rawClientId.includes('2815cbc0') || rawClientId.includes('your-amazon-') ? '' : rawClientId;
+  const sharedClientId = rawClientId.includes('2815cbc0') || rawClientId.includes('your-amazon-') ? '' : rawClientId;
 
   const rawAppId = (
     process.env.AMAZON_APP_ID ||
@@ -4441,16 +4727,100 @@ app.get('/api/amazon/sp-api/oauth-config', (_req, res) => {
     AMAZON_SP_API_CONFIG.DEFAULT_APP_ID ||
     ''
   ).trim();
-  const applicationId = rawAppId.includes('your-amazon-') ? '' : rawAppId;
+  const sharedAppId = rawAppId.includes('your-amazon-') ? '' : rawAppId;
+
+  const useCustom = marketerSettings?.keyMode === 'custom' && Boolean(marketerSettings.clientId);
+  const clientId = useCustom ? marketerSettings!.clientId : sharedClientId;
+  const applicationId = useCustom
+    ? marketerSettings!.applicationId || sharedAppId
+    : sharedAppId;
 
   res.json({
     success: true,
     clientId,
     applicationId,
+    keyMode: useCustom ? 'custom' : 'shared',
+    sharedConfigured: Boolean(sharedClientId),
     redirectUri: 'https://radaregypt.store/auth/amazon-callback',
     configured: Boolean(clientId),
     clientIdConfigured: Boolean(clientId),
     appIdConfigured: Boolean(applicationId),
+  });
+});
+
+// Marketer Account ("حسابي") SP-API Settings (Never returns plaintext clientSecret)
+app.get('/api/marketer/sp-api-settings', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const record = await getMarketerSpApiSettingsServer(marketer.uid, marketer.accessToken);
+  const plainSecret = record?.encryptedClientSecret
+    ? decryptServerLwaRefreshToken(record.encryptedClientSecret)
+    : '';
+  const sharedClientId = (
+    process.env.AMAZON_CLIENT_ID ||
+    process.env.LWA_CLIENT_ID ||
+    AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID ||
+    ''
+  ).trim();
+
+  res.json({
+    success: true,
+    sharedAvailable: Boolean(sharedClientId && !sharedClientId.includes('your-amazon-')),
+    settings: {
+      userId: marketer.uid,
+      email: marketer.email,
+      keyMode: record?.keyMode || 'shared',
+      clientId: record?.clientId || '',
+      hasClientSecret: Boolean(plainSecret),
+      maskedClientSecret: maskSecretForDisplay(plainSecret),
+      applicationId: record?.applicationId || '',
+      marketplaceId: record?.marketplaceId || AMAZON_SP_API_CONFIG.DEFAULT_MARKETPLACE_ID || 'ARBP9OOSHTCHU',
+      iamArn: record?.iamArn || '',
+      region: record?.region || AMAZON_SP_API_CONFIG.DEFAULT_REGION || 'eu-west-1',
+      updatedAt: record?.updatedAt || null,
+    },
+  });
+});
+
+app.put('/api/marketer/sp-api-settings', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const body = req.body || {};
+  const record = await saveMarketerSpApiSettingsServer(marketer, {
+    keyMode: body.keyMode,
+    clientId: typeof body.clientId === 'string' ? body.clientId : '',
+    clientSecret: typeof body.clientSecret === 'string' ? body.clientSecret : '',
+    applicationId: typeof body.applicationId === 'string' ? body.applicationId : '',
+    marketplaceId: typeof body.marketplaceId === 'string' ? body.marketplaceId : '',
+    iamArn: typeof body.iamArn === 'string' ? body.iamArn : '',
+    region: typeof body.region === 'string' ? body.region : '',
+  });
+
+  const plainSecret = record.encryptedClientSecret
+    ? decryptServerLwaRefreshToken(record.encryptedClientSecret)
+    : '';
+
+  res.json({
+    success: true,
+    message:
+      record.keyMode === 'shared'
+        ? 'تم تفعيل مفاتيح التطبيق المشترك لحسابك بنجاح.'
+        : 'تم حفظ مفاتيح تطبيق Amazon SP-API الخاصة بحسابك وتشفيرها بنجاح.',
+    settings: {
+      userId: marketer.uid,
+      email: marketer.email,
+      keyMode: record.keyMode,
+      clientId: record.clientId,
+      hasClientSecret: Boolean(plainSecret),
+      maskedClientSecret: maskSecretForDisplay(plainSecret),
+      applicationId: record.applicationId,
+      marketplaceId: record.marketplaceId,
+      iamArn: record.iamArn,
+      region: record.region,
+      updatedAt: record.updatedAt,
+    },
   });
 });
 
@@ -4460,8 +4830,12 @@ app.all('/api/amazon/sp-api/exchange-code', async (req, res) => {
   const query = req.query || {};
   const code = String(body.code || body.spapi_oauth_code || query.code || query.spapi_oauth_code || '').trim();
   const sellerId = String(body.sellerId || body.selling_partner_id || query.sellerId || query.selling_partner_id || '').trim();
+  const marketer = await resolveAuthenticatedMarketer(req);
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId: String(body.traderId || body.merchantId || query.traderId || sellerId || ''),
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(body.keyMode || ''),
     providedClientId: String(body.clientId || ''),
     providedClientSecret: String(body.clientSecret || ''),
     providedApplicationId: String(body.applicationId || ''),
@@ -4669,10 +5043,14 @@ app.all('/api/auth/callback', handleAmazonOAuthCallback);
 
 // Endpoint: Test Merchant Amazon SP-API Credentials Live (Multi-Tenant: Developer keys from server config, Encrypted Refresh Token from Store or Fallback)
 app.post('/api/amazon/sp-api/test', async (req, res) => {
-  const { merchantId, merchantName, sellerId, clientId, clientSecret, refreshToken, region } = req.body || {};
+  const { merchantId, merchantName, sellerId, clientId, clientSecret, refreshToken, region, keyMode } = req.body || {};
+  const marketer = await resolveAuthenticatedMarketer(req);
 
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId,
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(keyMode || ''),
     providedClientId: clientId,
     providedClientSecret: clientSecret,
     providedRefreshToken: refreshToken,
@@ -4732,8 +5110,12 @@ async function handleSpApiStatusHealthCheck(req: express.Request, res: express.R
   const query = req.query || {};
 
   const merchantId = String(body.merchantId || query.merchantId || req.headers['x-merchant-id'] || '');
+  const marketer = await resolveAuthenticatedMarketer(req);
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId,
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(body.keyMode || query.keyMode || ''),
     providedClientId: String(body.clientId || query.clientId || req.headers['x-amz-client-id'] || ''),
     providedClientSecret: String(body.clientSecret || query.clientSecret || req.headers['x-amz-client-secret'] || ''),
     providedRefreshToken: String(body.refreshToken || query.refreshToken || req.headers['x-amz-refresh-token'] || ''),
@@ -4997,9 +5379,13 @@ app.all('/api/amazon/sp-api/status', async (req, res) => {
   const rawMerchantName = body.merchantName || query.merchantName || req.headers['x-merchant-name'] || '';
   const merchantName = rawMerchantName ? decodeURIComponent(String(rawMerchantName)) : '';
 
+  const marketer = await resolveAuthenticatedMarketer(req);
   // Security Policy: Never accept refreshToken or clientSecret from URL query parameters
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId,
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(body.keyMode || query.keyMode || ''),
     providedClientId: String(body.clientId || req.headers['x-amz-client-id'] || ''),
     providedClientSecret: String(body.clientSecret || req.headers['x-amz-client-secret'] || ''),
     providedRefreshToken: String(body.refreshToken || req.headers['x-amz-refresh-token'] || ''),
@@ -5063,9 +5449,13 @@ app.all('/api/amazon/sp-api/orders', async (req, res) => {
   const merchantName = decodeURIComponent(String(rawMerchantName));
   const merchantCatalog = Array.isArray(body.merchantCatalog) ? body.merchantCatalog : [];
 
+  const marketer = await resolveAuthenticatedMarketer(req);
   // Security Policy: Never read refresh_token or client_secret from URL query strings
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId,
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(body.keyMode || query.keyMode || ''),
     providedClientId: String(body.clientId || req.headers['x-amz-client-id'] || ''),
     providedClientSecret: String(body.clientSecret || req.headers['x-amz-client-secret'] || ''),
     providedRefreshToken: String(body.refreshToken || req.headers['x-amz-refresh-token'] || ''),
@@ -5243,8 +5633,12 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
     merchantName = String(rawMerchantName);
   }
 
+  const marketer = await resolveAuthenticatedMarketer(req);
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId: traderId,
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
+    providedKeyMode: String(body.keyMode || query.keyMode || ''),
     providedClientId: String(body.clientId || req.headers['x-amz-client-id'] || ''),
     providedClientSecret: String(body.clientSecret || req.headers['x-amz-client-secret'] || ''),
     providedApplicationId: String(body.applicationId || req.headers['x-amz-app-id'] || ''),
@@ -5942,8 +6336,11 @@ app.post('/api/merchant/repricer/execute', async (req, res) => {
       ? (competitorPrice - Number(beatAmount)) <= Number(minPrice)
       : false;
 
+  const marketer = await resolveAuthenticatedMarketer(req);
   const resolved = await resolveMultiTenantAmazonSpApiCredentials({
     merchantId: String(merchantId || ''),
+    userId: marketer?.uid,
+    accessToken: marketer?.accessToken,
     providedClientId: String(credentials?.amazonClientId || req.headers['x-amz-client-id'] || ''),
     providedClientSecret: String(credentials?.amazonClientSecret || req.headers['x-amz-client-secret'] || ''),
     providedRefreshToken: String(credentials?.amazonRefreshToken || req.headers['x-amz-refresh-token'] || ''),
@@ -6323,10 +6720,13 @@ const traderProductsStore: Map<string, TraderProduct> = new Map();
 
 const inventoryLogsStore: InventoryLog[] = [];
 
-// API Endpoint: Connect Trader Store & Sync Catalog
+// API Endpoint: Connect Trader Store & Sync Catalog (Authenticated & Owned by Marketer)
 app.post('/api/connect-store', async (req, res) => {
   try {
-    const { name, email, seller_id, platform = 'amazon_sp_api', category = 'عام', marketplace = 'EG', api_key, api_secret } = req.body;
+    const marketer = await requireAuthenticatedMarketer(req, res);
+    if (!marketer) return;
+
+    const { seller_name, name, email, seller_id, platform = 'amazon_sp_api', category = 'عام', marketplace = 'EG', api_key, api_secret } = req.body || {};
 
     if (!email || !seller_id) {
       return res.status(400).json({
@@ -6341,14 +6741,16 @@ app.post('/api/connect-store', async (req, res) => {
       : undefined;
 
     const traderId = `TRD-${Date.now().toString().slice(-5)}`;
-    const traderName = name?.trim() || `متجر التاجر (${seller_id})`;
+    const traderName = (seller_name || name)?.trim() || `متجر التاجر (${seller_id})`;
 
     const newTrader: TraderRecord = {
       id: traderId,
+      user_id: marketer.uid,
       name: traderName,
-      email,
+      seller_name: traderName,
+      email: String(email).trim(),
       platform,
-      seller_id,
+      seller_id: String(seller_id).trim(),
       category,
       marketplace,
       encrypted_credentials: encryptedCredentials,
@@ -6361,11 +6763,12 @@ app.post('/api/connect-store', async (req, res) => {
 
     connectedTraders.set(traderId, newTrader);
 
+    const { encrypted_credentials: _omitCreds, ...safeTrader } = newTrader;
     res.json({
       success: true,
       message: `تم ربط متجر (${traderName}) بنجاح`,
       products_count: 0,
-      trader: newTrader,
+      trader: safeTrader,
       products: [],
     });
   } catch (err: any) {
@@ -6373,24 +6776,40 @@ app.post('/api/connect-store', async (req, res) => {
   }
 });
 
-// API Endpoint: Sync Inventory & Prices for Traders
+// API Endpoint: Sync Inventory & Prices for Owned Traders Only
 app.post('/api/sync-inventory', async (req, res) => {
   try {
-    const { trader_id } = req.body;
+    const marketer = await requireAuthenticatedMarketer(req, res);
+    if (!marketer) return;
+
+    const { trader_id } = req.body || {};
     const now = new Date().toISOString();
 
     let syncedCount = 0;
     let productsUpdated = 0;
 
-    const tradersToSync = (trader_id && trader_id !== 'all')
-      ? [connectedTraders.get(trader_id)].filter(Boolean) as TraderRecord[]
-      : Array.from(connectedTraders.values());
+    let tradersToSync: TraderRecord[] = [];
+    if (trader_id && trader_id !== 'all') {
+      const target = connectedTraders.get(String(trader_id));
+      if (target && target.user_id && target.user_id !== marketer.uid) {
+        return res.status(403).json({
+          success: false,
+          error: 'forbidden',
+          message: 'غير مصرح لك بمزامنة تاجر تابع لمسوق آخر.',
+        });
+      }
+      tradersToSync = target && (!target.user_id || target.user_id === marketer.uid) ? [target] : [];
+    } else {
+      tradersToSync = Array.from(connectedTraders.values()).filter(
+        (t) => t.user_id === marketer.uid
+      );
+    }
 
     tradersToSync.forEach(trader => {
       trader.sync_status = 'Syncing';
       let lowStock = 0;
 
-      for (const [id, prod] of traderProductsStore.entries()) {
+      for (const [_id, prod] of traderProductsStore.entries()) {
         if (prod.trader_id === trader.id) {
           const oldQty = prod.stock_qty;
           const stockDelta = Math.floor(Math.random() * 3) - 1;
@@ -6436,34 +6855,38 @@ app.post('/api/sync-inventory', async (req, res) => {
   }
 });
 
-// API Endpoint: List All Connected Traders (Multi-Tenant by user_id)
-app.get('/api/traders', (req, res) => {
-  const userId = String(req.query.user_id || req.headers['x-user-id'] || '').trim();
-  let tradersList = Array.from(connectedTraders.values());
-  if (userId) {
-    tradersList = tradersList.filter(t => t.user_id === userId);
-  }
+// API Endpoint: List All Connected Traders (Strictly Scoped to Authenticated Marketer user_id)
+app.get('/api/traders', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const tradersList = Array.from(connectedTraders.values())
+    .filter((t) => t.user_id === marketer.uid)
+    .map(({ encrypted_credentials: _omit, ...safe }) => safe);
   res.json({ success: true, count: tradersList.length, traders: tradersList });
 });
 
-// API Endpoint: Create a New Trader for the Marketer (Multi-Tenant)
-app.post('/api/traders', (req, res) => {
-  const { user_id, seller_name, seller_id, email, platform, status } = req.body || {};
-  if (!user_id || !seller_name) {
-    return res.status(400).json({ success: false, error: 'user_id and seller_name are required' });
+// API Endpoint: Create a New Trader for the Authenticated Marketer
+app.post('/api/traders', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const { seller_name, seller_id, email, platform, status } = req.body || {};
+  if (!seller_name || !String(seller_name).trim()) {
+    return res.status(400).json({ success: false, error: 'seller_name is required' });
   }
   const id = `trd-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
   const newTrader: TraderRecord = {
     id,
-    user_id,
-    seller_name,
-    name: seller_name,
-    email: email || '',
-    platform: platform || 'amazon',
-    seller_id: seller_id || '',
+    user_id: marketer.uid,
+    seller_name: String(seller_name).trim(),
+    name: String(seller_name).trim(),
+    email: String(email || '').trim(),
+    platform: String(platform || 'amazon').trim(),
+    seller_id: String(seller_id || '').trim(),
     category: 'عام',
     marketplace: 'EG',
-    status: status || 'active',
+    status: status === 'inactive' ? 'inactive' : 'active',
     is_connected: true,
     sync_status: 'Connected',
     last_sync_at: new Date().toISOString(),
@@ -6475,13 +6898,16 @@ app.post('/api/traders', (req, res) => {
   res.json({ success: true, trader: newTrader });
 });
 
-// Helper function to find trader by ID, seller_id, or name
-function findTraderRecord(traderId: string): TraderRecord | undefined {
+// Helper function to find trader by ID, seller_id, or name (optionally scoped to user_id)
+function findTraderRecord(traderId: string, ownerUserId?: string): TraderRecord | undefined {
+  const matchesOwner = (t: TraderRecord) => !ownerUserId || !t.user_id || t.user_id === ownerUserId;
   if (connectedTraders.has(traderId)) {
-    return connectedTraders.get(traderId);
+    const direct = connectedTraders.get(traderId);
+    return direct && matchesOwner(direct) ? direct : undefined;
   }
   const lowerId = traderId.toLowerCase().replace(/[^\w]/g, '');
   for (const t of connectedTraders.values()) {
+    if (!matchesOwner(t)) continue;
     const tId = (t.id || '').toLowerCase().replace(/[^\w]/g, '');
     const tSeller = (t.seller_id || '').toLowerCase().replace(/[^\w]/g, '');
     const tName = ((t.seller_name || t.name) || '').toLowerCase().replace(/[^\w]/g, '');
@@ -6492,19 +6918,47 @@ function findTraderRecord(traderId: string): TraderRecord | undefined {
   return undefined;
 }
 
+function assertOwnedTraderOrRespond(
+  traderId: string,
+  marketerUid: string,
+  res: express.Response
+): { allowed: boolean; trader?: TraderRecord } {
+  const anyTrader = findTraderRecord(traderId);
+  if (anyTrader && anyTrader.user_id && anyTrader.user_id !== marketerUid) {
+    res.status(403).json({
+      success: false,
+      error: 'forbidden',
+      message: 'غير مصرح لك بالوصول إلى بيانات تاجر تابع لمسوق آخر.',
+    });
+    return { allowed: false };
+  }
+  return { allowed: true, trader: anyTrader };
+}
+
 // API Endpoint: Get Single Trader Details
-app.get('/api/traders/:id', (req, res) => {
-  const traderId = req.params.id;
-  const trader = findTraderRecord(traderId);
+app.get('/api/traders/:id', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const { allowed, trader } = assertOwnedTraderOrRespond(req.params.id, marketer.uid, res);
+  if (!allowed) return;
+
   if (!trader) {
     return res.status(404).json({ success: false, error: 'لم يتم العثور على التاجر المطلوب' });
   }
-  res.json({ success: true, trader });
+  const { encrypted_credentials: _omit, ...safeTrader } = trader;
+  res.json({ success: true, trader: safeTrader });
 });
 
-// API Endpoint: Get Products for a Specific Trader (Strictly authentic, no demo data)
-app.get('/api/traders/:id/products', (req, res) => {
+// API Endpoint: Get Products for a Specific Trader (Strictly authentic & owned)
+app.get('/api/traders/:id/products', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
   const traderId = req.params.id;
+  const { allowed } = assertOwnedTraderOrRespond(traderId, marketer.uid, res);
+  if (!allowed) return;
+
   const products = Array.from(traderProductsStore.values()).filter(
     p => p.trader_id === traderId || (p as any).merchantId === traderId
   );
@@ -6513,8 +6967,14 @@ app.get('/api/traders/:id/products', (req, res) => {
 });
 
 // API Endpoint: Add Manual Product for a Specific Trader
-app.post('/api/traders/:id/products', (req, res) => {
+app.post('/api/traders/:id/products', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
   const traderId = req.params.id;
+  const { allowed, trader } = assertOwnedTraderOrRespond(traderId, marketer.uid, res);
+  if (!allowed) return;
+
   const { title, sku, price, stock, stock_qty, image, platform, asin, category } = req.body || {};
   if (!title || !title.trim()) {
     return res.status(400).json({ success: false, error: 'اسم المنتج مطلوب' });
@@ -6544,7 +7004,6 @@ app.post('/api/traders/:id/products', (req, res) => {
 
   traderProductsStore.set(id, newProduct);
 
-  const trader = findTraderRecord(traderId);
   if (trader) {
     trader.products_count = (trader.products_count || 0) + 1;
   }
@@ -6553,17 +7012,25 @@ app.post('/api/traders/:id/products', (req, res) => {
 });
 
 // API Endpoint: Get Invoices / Orders for a Specific Trader
-app.get(['/api/traders/:id/invoices', '/api/traders/:id/orders'], (req, res) => {
-  const traderId = req.params.id;
-  // Authentic invoice list: only return if trader has orders
-  const trader = findTraderRecord(traderId);
+app.get(['/api/traders/:id/invoices', '/api/traders/:id/orders'], async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const { allowed } = assertOwnedTraderOrRespond(req.params.id, marketer.uid, res);
+  if (!allowed) return;
+
   res.json({ success: true, count: 0, invoices: [], orders: [] });
 });
 
 // API Endpoint: Sync Catalog for a Specific Trader (Strictly connects to API, no dummy items)
-app.post(['/api/traders/:id/sync', '/api/traders/:id/sync-catalog'], importRateLimiter, (req, res) => {
+app.post(['/api/traders/:id/sync', '/api/traders/:id/sync-catalog'], importRateLimiter, async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
   const traderId = req.params.id;
-  const trader = findTraderRecord(traderId);
+  const { allowed, trader } = assertOwnedTraderOrRespond(traderId, marketer.uid, res);
+  if (!allowed) return;
+
   const now = new Date().toISOString();
   const traderName = trader?.seller_name || trader?.name || 'التاجر المعتمد';
 
@@ -6572,12 +7039,10 @@ app.post(['/api/traders/:id/sync', '/api/traders/:id/sync-catalog'], importRateL
     trader.sync_status = 'Connected';
   }
 
-  // Get current authentic products for this trader
   const currentProducts = Array.from(traderProductsStore.values()).filter(
     p => p.trader_id === traderId || (p as any).merchantId === traderId
   );
 
-  // Touch updated_at for existing products
   currentProducts.forEach(p => {
     p.updated_at = now;
   });
@@ -6596,8 +7061,13 @@ app.post(['/api/traders/:id/sync', '/api/traders/:id/sync-catalog'], importRateL
 });
 
 // API Endpoint: Sync Invoices / Orders for a Specific Trader
-app.post('/api/traders/:id/sync-invoices', (req, res) => {
-  const traderId = req.params.id;
+app.post('/api/traders/:id/sync-invoices', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
+  const { allowed } = assertOwnedTraderOrRespond(req.params.id, marketer.uid, res);
+  if (!allowed) return;
+
   res.json({
     success: true,
     message: `تم التحقق من بوالص الشحن عبر المنصة`,
@@ -6607,8 +7077,14 @@ app.post('/api/traders/:id/sync-invoices', (req, res) => {
 });
 
 // API Endpoint: Get Competitor Price Comparison for a Specific Trader
-app.get('/api/traders/:id/competitors', (req, res) => {
+app.get('/api/traders/:id/competitors', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
   const traderId = req.params.id;
+  const { allowed } = assertOwnedTraderOrRespond(traderId, marketer.uid, res);
+  if (!allowed) return;
+
   const currentProducts = Array.from(traderProductsStore.values()).filter(
     p => p.trader_id === traderId || (p as any).merchantId === traderId
   );
@@ -6629,9 +7105,15 @@ app.get('/api/traders/:id/competitors', (req, res) => {
   res.json({ success: true, count: competitorsData.length, competitors: competitorsData });
 });
 
-// API Endpoint: Disconnect Trader Store
-app.delete('/api/traders/:id', (req, res) => {
+// API Endpoint: Disconnect Trader Store (Owned Only)
+app.delete('/api/traders/:id', async (req, res) => {
+  const marketer = await requireAuthenticatedMarketer(req, res);
+  if (!marketer) return;
+
   const traderId = req.params.id;
+  const { allowed } = assertOwnedTraderOrRespond(traderId, marketer.uid, res);
+  if (!allowed) return;
+
   connectedTraders.delete(traderId);
   for (const [id, prod] of traderProductsStore.entries()) {
     if (prod.trader_id === traderId) {

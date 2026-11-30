@@ -147,6 +147,7 @@ function createSafeSupabaseClient(): SupabaseClient | null {
 
 let activeAuthenticatedEmail: string | null = null;
 let activeAccessToken: string | null = null;
+let activeUserId: string | null = null;
 
 // Real Supabase JS Client instance if credentials are valid
 export const supabaseClient: SupabaseClient | null = createSafeSupabaseClient();
@@ -170,6 +171,7 @@ const PROTECTED_TABLES = new Set([
   'platform_connections',
   'split_invoices',
   'notifications',
+  'marketer_sp_api_settings',
 ]);
 
 export function setSupabaseSession(session: Session | null): void {
@@ -177,6 +179,11 @@ export function setSupabaseSession(session: Session | null): void {
   activeAuthenticatedEmail = session?.user?.email
     ? session.user.email.trim().toLowerCase()
     : null;
+  activeUserId = session?.user?.id ? String(session.user.id).trim() : null;
+  try {
+    (globalThis as any).__RADAR_ACTIVE_UID__ = activeUserId;
+    (globalThis as any).__RADAR_ACCESS_TOKEN__ = activeAccessToken;
+  } catch {}
   if (supabaseClient?.realtime) {
     try {
       supabaseClient.realtime.setAuth(session?.access_token || SUPABASE_ANON_KEY);
@@ -262,6 +269,11 @@ export async function signUpWithSupabasePassword(
 
 export async function signOutSupabase(): Promise<void> {
   setSupabaseSession(null);
+  activeUserId = null;
+  try {
+    (globalThis as any).__RADAR_ACTIVE_UID__ = null;
+    (globalThis as any).__RADAR_ACCESS_TOKEN__ = null;
+  } catch {}
   if (supabaseClient) {
     try {
       await supabaseClient.auth.signOut();
@@ -275,7 +287,32 @@ export function setSupabaseActiveEmail(email: string | null): void {
   activeAuthenticatedEmail = email ? email.trim().toLowerCase() : null;
   if (!email) {
     activeAccessToken = null;
+    activeUserId = null;
+    try {
+      (globalThis as any).__RADAR_ACTIVE_UID__ = null;
+      (globalThis as any).__RADAR_ACCESS_TOKEN__ = null;
+    } catch {}
   }
+}
+
+export function setSupabaseActiveUserId(uid: string | null): void {
+  activeUserId = uid ? String(uid).trim() : null;
+  try {
+    (globalThis as any).__RADAR_ACTIVE_UID__ = activeUserId;
+  } catch {}
+}
+
+export function getSupabaseActiveUserId(): string | null {
+  if (activeUserId) return activeUserId;
+  if (typeof window !== 'undefined' && !isSupabaseConfigured) {
+    try {
+      const uidOverride = localStorage.getItem('merchant_radar_session_uid_override');
+      if (uidOverride) return uidOverride.trim();
+    } catch {
+      // safe
+    }
+  }
+  return null;
 }
 
 export function getSupabaseActiveEmail(): string | null {
@@ -640,7 +677,7 @@ export const multiTenantDb = {
    * Insert a new trader for the current marketer
    */
   async createTrader(traderData: Omit<Trader, 'id' | 'created_at'>): Promise<Trader> {
-    let effectiveUserId = traderData.user_id;
+    let effectiveUserId = traderData.user_id || getSupabaseActiveUserId() || '';
     if (supabaseClient) {
       try {
         const { data: authData } = await supabaseClient.auth.getUser();
@@ -653,12 +690,15 @@ export const multiTenantDb = {
     }
 
     const insertPayload = cleanTraderPayloadForInsert(traderData);
+    const supabaseInsertPayload = effectiveUserId
+      ? { ...insertPayload, user_id: effectiveUserId }
+      : insertPayload;
 
     if (supabaseClient) {
       try {
         const { data, error } = await supabaseClient
           .from('traders')
-          .insert([insertPayload])
+          .insert([supabaseInsertPayload])
           .select()
           .single();
 
@@ -681,14 +721,15 @@ export const multiTenantDb = {
       products_count: 0
     };
 
-    // Save in isolated storage for this specific user
+    // Save in isolated storage for this specific marketer user_id
     try {
-      const key = getTradersStorageKey(traderData.user_id);
+      const storageOwnerId = effectiveUserId || traderData.user_id || 'anonymous';
+      const key = getTradersStorageKey(storageOwnerId);
       const raw = localStorage.getItem(key);
       const list: Trader[] = raw ? JSON.parse(raw) : [];
       list.unshift(newTrader);
       localStorage.setItem(key, JSON.stringify(list));
-      window.dispatchEvent(new CustomEvent('multi_tenant_traders_updated', { detail: { userId: traderData.user_id } }));
+      window.dispatchEvent(new CustomEvent('multi_tenant_traders_updated', { detail: { userId: storageOwnerId } }));
     } catch (e) {
       console.warn('Failed to save trader locally:', e);
     }
@@ -697,7 +738,7 @@ export const multiTenantDb = {
   },
 
   /**
-   * Delete a trader belonging to the current user
+   * Delete a trader belonging strictly to the current marketer
    */
   async deleteTrader(traderId: string, userId: string): Promise<boolean> {
     if (!traderId || !userId) return false;
@@ -707,7 +748,7 @@ export const multiTenantDb = {
         await supabaseClient.from('inventory_sync').delete().eq('trader_id', traderId);
         await supabaseClient.from('products').delete().eq('trader_id', traderId);
         await supabaseClient.from('invoices').delete().eq('trader_id', traderId);
-        await supabaseClient.from('traders').delete().eq('id', traderId);
+        await supabaseClient.from('traders').delete().eq('id', traderId).eq('user_id', userId);
       } catch (err) {
         console.warn('[MultiTenant Supabase Cascade Delete Error]:', err);
       }
@@ -715,8 +756,7 @@ export const multiTenantDb = {
 
     try {
       localStorage.removeItem(getProductsStorageKey(traderId));
-      
-      // Cascade delete in local inventory_sync
+
       const invRaw = localStorage.getItem('radar_inventory_sync');
       if (invRaw) {
         try {
@@ -726,19 +766,20 @@ export const multiTenantDb = {
         } catch {}
       }
 
-      // Cascade delete in traders
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith('radar_multi_tenant_traders_') || k.includes('traders'))) {
-          try {
-            const raw = localStorage.getItem(k);
-            if (raw) {
-              const list: Trader[] = JSON.parse(raw);
-              const filtered = list.filter(t => t.id !== traderId);
-              localStorage.setItem(k, JSON.stringify(filtered));
-            }
-          } catch {}
-        }
+      const ownerKey = getTradersStorageKey(userId);
+      const keysToClean = [ownerKey];
+      if (isFounderSession()) {
+        keysToClean.push('radar_multi_tenant_traders_default');
+      }
+      for (const k of keysToClean) {
+        try {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const list: Trader[] = JSON.parse(raw);
+            const filtered = list.filter(t => t.id !== traderId);
+            localStorage.setItem(k, JSON.stringify(filtered));
+          }
+        } catch {}
       }
 
       window.dispatchEvent(new CustomEvent('multi_tenant_traders_updated', { detail: { userId } }));
@@ -1427,8 +1468,9 @@ class SupabaseQueryBuilder {
       }
     }
     const activeEmail = getSupabaseActiveEmail();
-    if (PROTECTED_TABLES.has(this.tableName) && activeEmail !== FOUNDER_EMAIL) {
-      return { data: null, error: { message: 'Unauthorized: founder access only' } };
+    const activeUid = getSupabaseActiveUserId();
+    if (PROTECTED_TABLES.has(this.tableName) && !activeEmail && !activeUid) {
+      return { data: null, error: { message: 'Unauthorized: authenticated marketer session required' } };
     }
 
     const rawArr = Array.isArray(records) ? records : [records];
@@ -1461,6 +1503,12 @@ class SupabaseQueryBuilder {
                 }
                 return rest;
               })
+            : this.tableName === 'traders' && activeUid
+            ? arr.map((item: any) =>
+                item && typeof item === 'object'
+                  ? { ...item, user_id: item.user_id || activeUid }
+                  : item
+              )
             : arr;
 
         const res = await supabaseClient.from(this.tableName).insert(payloadForSupabase).select();
@@ -1483,14 +1531,16 @@ class SupabaseQueryBuilder {
       }
     }
 
-    // Local Storage insert fallback
+    // Local Storage insert fallback (strictly partitioned per marketer user_id)
     try {
       if (this.tableName === 'traders') {
-        const storedKey = 'radar_multi_tenant_traders_default';
+        const ownerUid = activeUid || 'default';
+        const storedKey = activeUid ? getTradersStorageKey(ownerUid) : 'radar_multi_tenant_traders_default';
         const raw = localStorage.getItem(storedKey);
         const existing: any[] = raw ? JSON.parse(raw) : [];
         const toAdd = arr.map((item: any) => ({
           ...item,
+          user_id: item.user_id || activeUid || 'default',
           id: item.id || `trd-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`,
           created_at: item.created_at || new Date().toISOString()
         }));
@@ -1517,7 +1567,7 @@ class SupabaseQueryBuilder {
         return { data: this.isSingle ? toAdd[0] : toAdd, error: null };
       }
       if (this.tableName === 'competitor_prices') {
-        const key = 'radar_competitor_prices_v1';
+        const key = activeUid ? `radar_competitor_prices_v1_${activeUid}` : 'radar_competitor_prices_v1';
         const raw = localStorage.getItem(key);
         const existingMap: Record<string, any> = raw ? JSON.parse(raw) : {};
         arr.forEach((item: any) => {
@@ -1640,8 +1690,9 @@ class SupabaseQueryBuilder {
     }
 
     const activeEmail = getSupabaseActiveEmail();
-    if (PROTECTED_TABLES.has(this.tableName) && activeEmail !== FOUNDER_EMAIL) {
-      const authErr = { message: 'Unauthorized: founder access only' };
+    const activeUid = getSupabaseActiveUserId();
+    if (PROTECTED_TABLES.has(this.tableName) && !activeEmail && !activeUid) {
+      const authErr = { message: 'Unauthorized: authenticated marketer session required' };
       console.error(authErr);
       return { data: null, error: authErr };
     }
@@ -1671,6 +1722,9 @@ class SupabaseQueryBuilder {
             for (const f of this.filters) {
               if (f.type === 'eq') builder = builder.eq(f.col, f.val);
               if (f.type === 'neq') builder = builder.neq(f.col, f.val);
+            }
+            if (this.tableName === 'traders' && activeUid && !this.filters.some(f => f.col === 'user_id')) {
+              builder = builder.eq('user_id', activeUid);
             }
             return await builder.select();
           };
@@ -1735,13 +1789,17 @@ class SupabaseQueryBuilder {
         }
       }
     } else if (this.tableName === 'traders' && (eqId || eqSellerId)) {
-      // Offline / localStorage-only mode: verify duplicate email against OTHER traders
+      // Offline / localStorage-only mode: verify duplicate email against active marketer's OTHER traders
       const candidateEmail = String(this.updatePayload?.email || this.updatePayload?.gmail || '').trim().toLowerCase();
       if (candidateEmail && typeof localStorage !== 'undefined') {
         try {
+          const targetKey = activeUid ? getTradersStorageKey(activeUid) : 'radar_multi_tenant_traders_default';
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default')) {
+            const isMatchingKey = activeUid
+              ? k === targetKey
+              : Boolean(k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default'));
+            if (isMatchingKey && k) {
               const raw = localStorage.getItem(k);
               if (!raw) continue;
               const list = JSON.parse(raw);
@@ -1750,6 +1808,7 @@ class SupabaseQueryBuilder {
                 (t: any) =>
                   t &&
                   String(t.id) !== eqId &&
+                  (!activeUid || !t.user_id || String(t.user_id) === activeUid) &&
                   (String(t.email || '').trim().toLowerCase() === candidateEmail ||
                     String(t.gmail || '').trim().toLowerCase() === candidateEmail)
               );
@@ -1799,15 +1858,20 @@ class SupabaseQueryBuilder {
     if (this.tableName === 'traders' && (eqId || eqSellerId)) {
       try {
         let foundInStorage = false;
+        const targetKey = activeUid ? getTradersStorageKey(activeUid) : 'radar_multi_tenant_traders_default';
         const matchesTrader = (t: any) => {
           if (!t) return false;
+          if (activeUid && t.user_id && String(t.user_id) !== activeUid) return false;
           if (eqId && String(t.id) === String(eqId)) return true;
           if (eqSellerId && String(t.seller_id || '').trim() === String(eqSellerId).trim()) return true;
           return false;
         };
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
-          if (k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default')) {
+          const isMatchingKey = activeUid
+            ? k === targetKey
+            : Boolean(k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default'));
+          if (isMatchingKey && k) {
             const raw = localStorage.getItem(k);
             if (!raw) continue;
             const list = JSON.parse(raw);
@@ -1830,20 +1894,19 @@ class SupabaseQueryBuilder {
           }
         }
         if (!foundInStorage) {
-          const defaultKey = 'radar_multi_tenant_traders_default';
-          const rawDef = localStorage.getItem(defaultKey);
+          const rawDef = localStorage.getItem(targetKey);
           const defList: any[] = rawDef ? JSON.parse(rawDef) : [];
           updatedRow = remoteResult && !Array.isArray(remoteResult)
             ? remoteResult
             : {
                 id: String(eqId || eqSellerId),
                 ...(eqSellerId ? { seller_id: String(eqSellerId) } : {}),
-                user_id: 'founder',
+                user_id: activeUid || 'default',
                 ...this.updatePayload,
               };
           const filtered = Array.isArray(defList) ? defList.filter((t: any) => !matchesTrader(t)) : [];
           filtered.unshift(updatedRow);
-          localStorage.setItem(defaultKey, JSON.stringify(filtered));
+          localStorage.setItem(targetKey, JSON.stringify(filtered));
         }
       } catch {}
     }
@@ -1862,8 +1925,9 @@ class SupabaseQueryBuilder {
       }
     }
     const activeEmail = getSupabaseActiveEmail();
-    if (PROTECTED_TABLES.has(this.tableName) && activeEmail !== FOUNDER_EMAIL) {
-      return { data: null, error: { message: 'Unauthorized: founder access only' } };
+    const activeUid = getSupabaseActiveUserId();
+    if (PROTECTED_TABLES.has(this.tableName) && !activeEmail && !activeUid) {
+      return { data: null, error: { message: 'Unauthorized: authenticated marketer session required' } };
     }
 
     if (supabaseClient) {
@@ -1874,6 +1938,9 @@ class SupabaseQueryBuilder {
           if (f.type === 'neq') builder = builder.neq(f.col, f.val);
           if (f.type === 'in') builder = builder.in(f.col, f.val);
           if (f.type === 'not') builder = builder.not(f.col, f.operator || 'is', f.val);
+        }
+        if (this.tableName === 'traders' && activeUid && !this.filters.some(f => f.col === 'user_id')) {
+          builder = builder.eq('user_id', activeUid);
         }
         const res = await builder;
         if (res?.error) {
@@ -1891,28 +1958,47 @@ class SupabaseQueryBuilder {
       const targetTraderId = eqTraderId || (this.tableName === 'traders' ? eqId : null);
 
       if (this.tableName === 'traders' && eqId) {
+        const targetKey = activeUid ? getTradersStorageKey(activeUid) : 'radar_multi_tenant_traders_default';
+        let deletedOwnedTrader = false;
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
-          if (k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default')) {
+          const isMatchingKey = activeUid
+            ? k === targetKey
+            : Boolean(k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default'));
+          if (isMatchingKey && k) {
             try {
               const raw = localStorage.getItem(k);
               if (raw) {
                 const list = JSON.parse(raw);
                 if (Array.isArray(list)) {
-                  localStorage.setItem(k, JSON.stringify(list.filter((t: any) => t.id !== eqId)));
+                  const nextList = list.filter((t: any) => {
+                    const isTarget = String(t?.id) === String(eqId);
+                    const isOwned = !activeUid || !t?.user_id || String(t.user_id) === activeUid;
+                    if (isTarget && isOwned) {
+                      deletedOwnedTrader = true;
+                      return false;
+                    }
+                    return true;
+                  });
+                  if (deletedOwnedTrader) {
+                    localStorage.setItem(k, JSON.stringify(nextList));
+                  }
                 }
               }
             } catch {}
           }
         }
-        try {
-          const delRaw = localStorage.getItem('radar_deleted_traders');
-          const delArr: string[] = delRaw ? JSON.parse(delRaw) : [];
-          if (!delArr.includes(String(eqId))) {
-            delArr.push(String(eqId));
-            localStorage.setItem('radar_deleted_traders', JSON.stringify(delArr));
-          }
-        } catch {}
+        if (deletedOwnedTrader) {
+          try {
+            const deletedKey = activeUid ? `radar_deleted_traders_${activeUid}` : 'radar_deleted_traders';
+            const delRaw = localStorage.getItem(deletedKey);
+            const delArr: string[] = delRaw ? JSON.parse(delRaw) : [];
+            if (!delArr.includes(String(eqId))) {
+              delArr.push(String(eqId));
+              localStorage.setItem(deletedKey, JSON.stringify(delArr));
+            }
+          } catch {}
+        }
       }
 
       if (this.tableName === 'products') {
@@ -1996,12 +2082,13 @@ class SupabaseQueryBuilder {
     }
 
     const activeEmail = getSupabaseActiveEmail();
+    const activeUid = getSupabaseActiveUserId();
 
-    // Enforce Founder-only authentication for all protected tables
-    if (PROTECTED_TABLES.has(this.tableName) && activeEmail !== FOUNDER_EMAIL) {
+    // Enforce authenticated marketer access for all protected tables
+    if (PROTECTED_TABLES.has(this.tableName) && !activeEmail && !activeUid) {
       return {
         data: this.isSingle ? null : [],
-        error: { message: 'Unauthorized: founder authentication required' },
+        error: { message: 'Unauthorized: marketer authentication required' },
         count: 0,
       };
     }
@@ -2017,6 +2104,9 @@ class SupabaseQueryBuilder {
           if (f.type === 'neq') query = query.neq(f.col, f.val);
           if (f.type === 'in') query = query.in(f.col, f.val);
           if (f.type === 'not') query = query.not(f.col, f.operator || 'is', f.val);
+        }
+        if (this.tableName === 'traders' && activeUid && !this.filters.some(f => f.col === 'user_id')) {
+          query = query.eq('user_id', activeUid);
         }
         if (this.orderConfig) {
           query = query.order(this.orderConfig.col, { ascending: this.orderConfig.ascending });
@@ -2062,69 +2152,91 @@ class SupabaseQueryBuilder {
       }
     }
 
-    // 2. Fallback to local dataset for Founder (strictly purged of demo products)
+    // 2. Fallback to isolated local dataset partitioned strictly by current marketer user_id
+    const readOwnedTraderRecords = (): any[] => {
+      const owned: any[] = [];
+      const seenIds = new Set<string>();
+      let deletedSet = new Set<string>();
+      try {
+        const deletedKey = activeUid ? `radar_deleted_traders_${activeUid}` : 'radar_deleted_traders';
+        const delRaw = localStorage.getItem(deletedKey) || (!activeUid ? localStorage.getItem('radar_deleted_traders') : null);
+        if (delRaw) {
+          const parsedDel = JSON.parse(delRaw);
+          if (Array.isArray(parsedDel)) deletedSet = new Set(parsedDel.map(String));
+        }
+      } catch {}
+
+      const keysToRead: string[] = [];
+      if (activeUid) {
+        keysToRead.push(getTradersStorageKey(activeUid));
+        if (activeEmail === FOUNDER_EMAIL) {
+          keysToRead.push('radar_multi_tenant_traders_default');
+        }
+      } else {
+        keysToRead.push('radar_multi_tenant_traders_default');
+      }
+
+      for (const k of keysToRead) {
+        try {
+          const raw = localStorage.getItem(k);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            parsed.forEach(t => {
+              if (!t || !t.id || seenIds.has(t.id) || deletedSet.has(String(t.id))) return;
+              if (String(t.id).includes('star-steel')) return;
+              if (activeUid && t.user_id && t.user_id !== activeUid && !(activeEmail === FOUNDER_EMAIL && t.user_id === 'founder')) {
+                return;
+              }
+              seenIds.add(t.id);
+              owned.push(t);
+            });
+          }
+        } catch {}
+      }
+
+      if (activeEmail === FOUNDER_EMAIL && !seenIds.has('A37JIM7LHQI6IM') && !deletedSet.has('A37JIM7LHQI6IM')) {
+        const mahmeudSaeed: Trader = {
+          id: 'A37JIM7LHQI6IM',
+          user_id: activeUid || 'founder',
+          seller_name: 'محمود سعيد',
+          email: 'mahmeudsaid4@gmail.com',
+          gmail: 'mahmeudsaid4@gmail.com',
+          phone: '+20 100 000 0000',
+          platform: 'amazon',
+          seller_id: 'A37JIM7LHQI6IM',
+          destination_url: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
+          seller_link: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
+          store_url: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
+          storefront_link: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
+          status: 'active',
+          created_at: new Date().toISOString()
+        };
+        owned.push(mahmeudSaeed);
+      }
+      return owned;
+    };
+
     let dataset: any[] = [];
     if (this.tableName === 'traders') {
       try {
-        const seenIds = new Set<string>();
-        let deletedSet = new Set<string>();
-        try {
-          const delRaw = localStorage.getItem('radar_deleted_traders');
-          if (delRaw) {
-            const parsedDel = JSON.parse(delRaw);
-            if (Array.isArray(parsedDel)) deletedSet = new Set(parsedDel.map(String));
-          }
-        } catch {}
-
-        // Read saved/edited local trader records FIRST so founder edits override defaults
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default')) {
-            try {
-              const raw = localStorage.getItem(k);
-              if (raw) {
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) {
-                  parsed.forEach(t => {
-                    if (!t || !t.id || seenIds.has(t.id) || deletedSet.has(String(t.id))) return;
-                    if (String(t.id).includes('star-steel')) return;
-                    seenIds.add(t.id);
-                    dataset.push(t);
-                  });
-                }
-              }
-            } catch {}
-          }
-        }
-
-        // Seed Mahmoud Saeed managed trader record if not yet in storage or deleted
-        if (!seenIds.has('A37JIM7LHQI6IM') && !deletedSet.has('A37JIM7LHQI6IM')) {
-          const mahmeudSaeed: Trader = {
-            id: 'A37JIM7LHQI6IM',
-            user_id: 'founder',
-            seller_name: 'محمود سعيد',
-            email: 'mahmeudsaid4@gmail.com',
-            gmail: 'mahmeudsaid4@gmail.com',
-            phone: '+20 100 000 0000',
-            platform: 'amazon',
-            seller_id: 'A37JIM7LHQI6IM',
-            destination_url: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-            seller_link: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-            store_url: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-            storefront_link: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-            status: 'active',
-            created_at: new Date().toISOString()
-          };
-          dataset.push(mahmeudSaeed);
-          seenIds.add(mahmeudSaeed.id);
-        }
+        dataset = readOwnedTraderRecords();
       } catch {}
     } else if (this.tableName === 'products') {
       try {
+        const ownedTraders = readOwnedTraderRecords();
+        const ownedTraderIds = new Set(ownedTraders.map((t: any) => String(t.id)));
         const seenIds = new Set<string>();
         const keys = Object.keys(localStorage);
         for (const k of keys) {
           if (k.startsWith('radar_multi_tenant_products_')) {
+            const traderSuffix = k.slice('radar_multi_tenant_products_'.length);
+            if (activeUid && ownedTraderIds.size > 0 && !ownedTraderIds.has(traderSuffix)) {
+              continue;
+            }
+            if (activeUid && ownedTraderIds.size === 0) {
+              continue;
+            }
             try {
               const raw = localStorage.getItem(k);
               if (raw) {
@@ -2136,6 +2248,7 @@ class SupabaseQueryBuilder {
                   }
                   cleanList.forEach(p => {
                     if (!p || !p.id || seenIds.has(p.id)) return;
+                    if (activeUid && !ownedTraderIds.has(String(p.trader_id))) return;
                     seenIds.add(p.id);
                     dataset.push(p);
                   });
@@ -2148,22 +2261,13 @@ class SupabaseQueryBuilder {
 
       if (this.selectFields.includes('traders')) {
         const traderMap = new Map<string, any>();
-        traderMap.set('A37JIM7LHQI6IM', { seller_name: 'محمود سعيد' });
+        if (activeEmail === FOUNDER_EMAIL) {
+          traderMap.set('A37JIM7LHQI6IM', { seller_name: 'محمود سعيد' });
+        }
         try {
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && (k.startsWith('radar_multi_tenant_traders_') || k === 'radar_multi_tenant_traders_default')) {
-              const raw = localStorage.getItem(k);
-              if (raw) {
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) {
-                  parsed.forEach((t: any) => {
-                    if (t?.id && t?.seller_name) traderMap.set(t.id, { seller_name: t.seller_name });
-                  });
-                }
-              }
-            }
-          }
+          readOwnedTraderRecords().forEach((t: any) => {
+            if (t?.id && t?.seller_name) traderMap.set(t.id, { seller_name: t.seller_name });
+          });
         } catch {}
         dataset = dataset.map(p => {
           const trd = traderMap.get(p.trader_id);
@@ -2177,17 +2281,23 @@ class SupabaseQueryBuilder {
       }
     } else if (this.tableName === 'inventory_sync') {
       try {
+        const ownedTraderIds = new Set(readOwnedTraderRecords().map((t: any) => String(t.id)));
         const raw = localStorage.getItem('radar_inventory_sync');
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
-            dataset = parsed.filter((item: any) => !isDemoOrOrphanProduct(item));
+            dataset = parsed.filter((item: any) => {
+              if (isDemoOrOrphanProduct(item)) return false;
+              if (activeUid) return ownedTraderIds.has(String(item?.trader_id));
+              return true;
+            });
           }
         }
       } catch {}
     } else if (this.tableName === 'competitor_prices') {
       try {
-        const raw = localStorage.getItem('radar_competitor_prices_v1');
+        const compKey = activeUid ? `radar_competitor_prices_v1_${activeUid}` : 'radar_competitor_prices_v1';
+        const raw = localStorage.getItem(compKey);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -2283,21 +2393,33 @@ export const supabase = {
  * Binds traders.user_id = auth.uid() and secures all trader products
  */
 export const SUPABASE_RLS_SQL = `-- ============================================================================
--- RADAR EGYPT SECURITY HARDENING & RLS POLICIES (radaregypt.store)
--- Founder-ONLY App: jassmeinnour@gmail.com
--- Traders (e.g. mahmeudsaid4@gmail.com) are data records managed by the Founder ONLY.
--- Traders do NOT log in and have NO auth accounts or RLS access.
+-- RADAR EGYPT MULTI-MARKETER SECURITY & RLS POLICIES (radaregypt.store)
+-- Multi-Marketer App: Every Marketer signs up via Supabase Auth and receives auth.uid().
+-- Each Marketer sees & manages ONLY traders bound to their user_id = auth.uid().
+-- Traders do NOT log in and have NO auth accounts or direct RLS access.
 -- ============================================================================
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 1. Ensure complete schema columns exist on traders & products
-ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS founder_uid UUID;
+-- 1. Ensure complete multi-marketer schema columns & tables exist
+ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id);
 ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS gmail TEXT;
 ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS seller_id TEXT;
 ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS destination_url TEXT;
 ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS store_url TEXT;
 ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS seller_link TEXT;
 ALTER TABLE public.traders ADD COLUMN IF NOT EXISTS storefront_link TEXT;
+
+CREATE TABLE IF NOT EXISTS public.marketer_sp_api_settings (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  key_mode TEXT NOT NULL DEFAULT 'shared',
+  client_id TEXT,
+  client_secret TEXT,
+  application_id TEXT,
+  marketplace_id TEXT DEFAULT 'ARBP9OOSHTCHU',
+  iam_arn TEXT,
+  region TEXT DEFAULT 'eu-west-1',
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
 
 DO $$
 DECLARE
@@ -2318,18 +2440,7 @@ ALTER TABLE public.products ADD COLUMN IF NOT EXISTS platform TEXT;
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS image_url TEXT;
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS product_url TEXT;
 
--- 2. Purge all demo products, orphan rows, and demo traders
-DELETE FROM public.products
-WHERE sku IN ('OFFICE-CHAIR-BLK-01', 'DESK-WOOD-120', 'MONITOR-MOUNT-DUAL', 'LED-DESK-LAMP-03')
-   OR trader_id IS NULL
-   OR TRIM(trader_id) = ''
-   OR trader_id NOT IN (SELECT id FROM public.traders);
-
-DELETE FROM public.traders
-WHERE LOWER(COALESCE(email, gmail, '')) <> 'mahmeudsaid4@gmail.com'
-  AND COALESCE(seller_id, '') <> 'A37JIM7LHQI6IM';
-
--- 3. Drop ALL existing open / legacy / trader_* policies across protected tables
+-- 2. Drop ALL existing legacy policies across protected tables
 DO $$
 DECLARE
   pol RECORD;
@@ -2340,14 +2451,15 @@ BEGIN
     WHERE schemaname = 'public'
       AND tablename IN (
         'traders', 'products', 'invoices', 'invoice_items',
-        'inventory_sync', 'platform_connections', 'split_invoices', 'notifications'
+        'inventory_sync', 'platform_connections', 'split_invoices', 'notifications',
+        'marketer_sp_api_settings'
       )
   LOOP
     EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I;', pol.policyname, pol.schemaname, pol.tablename);
   END LOOP;
 END $$;
 
--- 4. Revoke anonymous public access and lock down RLS
+-- 3. Revoke anonymous public access and enforce strict RLS
 REVOKE ALL ON public.traders FROM anon;
 REVOKE ALL ON public.products FROM anon;
 REVOKE ALL ON public.invoices FROM anon;
@@ -2356,6 +2468,7 @@ REVOKE ALL ON public.inventory_sync FROM anon;
 REVOKE ALL ON public.platform_connections FROM anon;
 REVOKE ALL ON public.split_invoices FROM anon;
 REVOKE ALL ON public.notifications FROM anon;
+REVOKE ALL ON public.marketer_sp_api_settings FROM anon;
 
 ALTER TABLE public.traders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.traders FORCE ROW LEVEL SECURITY;
@@ -2373,60 +2486,64 @@ ALTER TABLE public.split_invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.split_invoices FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.marketer_sp_api_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.marketer_sp_api_settings FORCE ROW LEVEL SECURITY;
 
--- 5. Founder-ONLY (jassmeinnour@gmail.com) FULL ACCESS on all tables
--- No trader_* policies exist: traders are managed data records with no login.
-CREATE POLICY "founder can update traders" ON public.traders
-  FOR UPDATE TO authenticated
+-- 4. Multi-Marketer Isolation Policies (auth.uid() = traders.user_id)
+-- Traders have NO login and NO auth accounts.
+CREATE POLICY "marketer_all_own_traders" ON public.traders FOR ALL TO authenticated
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
+
+CREATE POLICY "marketer_all_own_products" ON public.products FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()));
+
+CREATE POLICY "marketer_all_own_invoices" ON public.invoices FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()));
+
+CREATE POLICY "marketer_all_own_invoice_items" ON public.invoice_items FOR ALL TO authenticated
   USING (
-    auth.uid() = founder_uid
-    OR LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com'
+    EXISTS (
+      SELECT 1 FROM public.invoices i
+      JOIN public.traders t ON t.id = i.trader_id
+      WHERE i.id = invoice_id AND t.user_id = auth.uid()
+    )
   )
   WITH CHECK (
-    auth.uid() = founder_uid
-    OR LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com'
+    EXISTS (
+      SELECT 1 FROM public.invoices i
+      JOIN public.traders t ON t.id = i.trader_id
+      WHERE i.id = invoice_id AND t.user_id = auth.uid()
+    )
   );
 
-CREATE POLICY "founder_all_traders" ON public.traders FOR ALL TO authenticated
+CREATE POLICY "marketer_all_own_inventory_sync" ON public.inventory_sync FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()));
+
+CREATE POLICY "marketer_all_own_platform_connections" ON public.platform_connections FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()));
+
+CREATE POLICY "marketer_all_own_split_invoices" ON public.split_invoices FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid()));
+
+CREATE POLICY "marketer_all_own_notifications" ON public.notifications FOR ALL TO authenticated
   USING (
-    auth.uid() = founder_uid
-    OR LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com'
+    trader_id IS NULL
+    OR EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid())
   )
   WITH CHECK (
-    auth.uid() = founder_uid
-    OR LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com'
+    trader_id IS NULL
+    OR EXISTS (SELECT 1 FROM public.traders t WHERE t.id = trader_id AND t.user_id = auth.uid())
   );
 
-CREATE POLICY "founder_select_products" ON public.products FOR SELECT TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_products" ON public.products FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_invoices" ON public.invoices FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_invoice_items" ON public.invoice_items FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_inventory_sync" ON public.inventory_sync FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_platform_connections" ON public.platform_connections FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_split_invoices" ON public.split_invoices FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
-
-CREATE POLICY "founder_all_notifications" ON public.notifications FOR ALL TO authenticated
-  USING (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com')
-  WITH CHECK (LOWER(COALESCE(auth.email(), auth.jwt() ->> 'email')) = 'jassmeinnour@gmail.com');
+CREATE POLICY "marketer_own_sp_api_settings" ON public.marketer_sp_api_settings FOR ALL TO authenticated
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
 `;
 
 // Self-executing cleaner: purge legacy 'Star Steel' or 'star-steel' orphaned items from local storage

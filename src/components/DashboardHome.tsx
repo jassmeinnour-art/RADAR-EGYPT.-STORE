@@ -93,17 +93,10 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({ onShowToast }) => {
             return;
           }
 
-          const sessionEmail = String(session.user?.email || '').trim().toLowerCase();
-          if (sessionEmail !== OWNER_EMAIL) {
-            if (active) await redirectToLogin();
-            return;
-          }
-
           setSupabaseSession(session);
         } else {
           // Local / Firebase mode check
-          const activeEmail = String(profile?.email || user?.email || '').trim().toLowerCase();
-          if (!user || user.isAnonymous || activeEmail !== OWNER_EMAIL) {
+          if (!user || user.isAnonymous) {
             if (active) await redirectToLogin();
             return;
           }
@@ -163,7 +156,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({ onShowToast }) => {
       }
       window.removeEventListener(RADAR_PULL_TO_REFRESH_EVENT, handleRefresh);
     };
-  }, [user, profile?.email, signOut, isPerformanceMode, tradersSectionVisible]);
+  }, [user?.uid, user?.email, profile?.email, signOut, isPerformanceMode, tradersSectionVisible]);
 
   const whyCards = [
     {
@@ -256,8 +249,8 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({ onShowToast }) => {
     },
     {
       icon: <Lock className="w-5 h-5 text-slate-400" />,
-      title: 'أمان البيانات',
-      desc: 'بيانات التجار في Supabase مشفرة وتُدار حصرياً عبر حساب المؤسس (jassmeinnour@gmail.com).',
+      title: 'أمان وعزل البيانات',
+      desc: 'بيانات كل مسوق معزولة ومحمية برقم حسابه الخاص (user_id)، ولا يُسمح للتجار بتسجيل الدخول.',
       isActionable: false,
     },
   ];
@@ -445,12 +438,12 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({ onShowToast }) => {
               <div className="absolute bottom-8 right-8 left-8 p-6 bg-slate-900/90 border border-slate-800 rounded-3xl space-y-2">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span className="text-xs font-black text-white">حساب المؤسس الحصري ⚡</span>
+                  <span className="text-xs font-black text-white">حساب المسوق المعزول ⚡</span>
                 </div>
                 <p className="text-[10px] text-slate-400 font-bold">
                   {traders.length > 0
-                    ? `متصل الآن: ${traders.length} تاجر مدار عبر حساب المؤسس`
-                    : 'إدارة كل التجار والمنصات عبر حساب المؤسس فقط (jassmeinnour@gmail.com)'}
+                    ? `متصل الآن: ${traders.length} تاجر خاص بحسابك فقط`
+                    : 'إدارة كل تجارك ومنتجاتك ومنافسيك من حساب المسوق الخاص بك مع عزل كامل للبيانات'}
                 </p>
               </div>
             </div>
@@ -479,7 +472,7 @@ const DashboardHome: React.FC<DashboardHomeProps> = ({ onShowToast }) => {
               <div>
                 <h2 className="text-xl font-black text-white">قسم التجار 👥</h2>
                 <p className="text-xs text-slate-400 font-bold">
-                  التجار لا يدخلون — المؤسس فقط ({OWNER_EMAIL}) يدير حساباتهم
+                  التجار لا يدخلون — كل مسوق يدير حساباتهم عبر حسابه الخاص
                 </p>
               </div>
             </div>

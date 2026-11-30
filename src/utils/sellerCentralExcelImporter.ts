@@ -58,7 +58,79 @@ export const RADAR_GLOBAL_SP_API_BANNER =
 export const COMPETITOR_PRICES_STORAGE_KEY = 'radar_competitor_prices_v1';
 export const RADAR_COMPETITOR_PRICES_UPDATED_EVENT = 'radar_competitor_prices_updated';
 
+export function getActiveMarketerUid(): string | null {
+  try {
+    const globalUid = (globalThis as any)?.__RADAR_ACTIVE_UID__;
+    if (typeof globalUid === 'string' && globalUid.trim()) return globalUid.trim();
+  } catch {}
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const override = localStorage.getItem('merchant_radar_session_uid_override');
+      if (override && override.trim()) return override.trim();
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+          const raw = localStorage.getItem(k);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          const uid = parsed?.user?.id || parsed?.currentSession?.user?.id;
+          if (uid) return String(uid).trim();
+        }
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export function getMarketerAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const uid = getActiveMarketerUid();
+  if (uid) headers['x-user-id'] = uid;
+  let token = '';
+  try {
+    const globalToken = (globalThis as any)?.__RADAR_ACCESS_TOKEN__;
+    if (typeof globalToken === 'string' && globalToken.trim()) token = globalToken.trim();
+  } catch {}
+  if (!token && typeof localStorage !== 'undefined') {
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+          const raw = localStorage.getItem(k);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          const t = parsed?.access_token || parsed?.currentSession?.access_token;
+          if (t) {
+            token = String(t).trim();
+            break;
+          }
+        }
+      }
+    } catch {}
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export function getSpApiSettingsStorageKey(): string {
+  const uid = getActiveMarketerUid();
+  return uid ? `${SP_API_SETTINGS_STORAGE_KEY}_${uid}` : SP_API_SETTINGS_STORAGE_KEY;
+}
+
+export function getTraderSpApiTokensStorageKey(): string {
+  const uid = getActiveMarketerUid();
+  return uid ? `${TRADER_SP_API_TOKENS_STORAGE_KEY}_${uid}` : TRADER_SP_API_TOKENS_STORAGE_KEY;
+}
+
+export function getCompetitorPricesStorageKey(): string {
+  const uid = getActiveMarketerUid();
+  return uid ? `${COMPETITOR_PRICES_STORAGE_KEY}_${uid}` : COMPETITOR_PRICES_STORAGE_KEY;
+}
+
 export interface AmazonSpApiCredentials {
+  keyMode?: 'shared' | 'custom';
   clientId: string;
   clientSecret: string;
   applicationId?: string;
@@ -293,6 +365,7 @@ export async function parseSafeJsonOrThrow(res: Response): Promise<any> {
 
 export function getAmazonSpApiSettings(): AmazonSpApiCredentials {
   const defaults: AmazonSpApiCredentials = {
+    keyMode: 'shared',
     clientId: '',
     clientSecret: '',
     applicationId: '',
@@ -308,15 +381,24 @@ export function getAmazonSpApiSettings(): AmazonSpApiCredentials {
   }
 
   try {
-    const raw = localStorage.getItem(SP_API_SETTINGS_STORAGE_KEY);
+    const raw = localStorage.getItem(getSpApiSettingsStorageKey());
     if (!raw) return defaults;
     const parsed = JSON.parse(raw);
     const rawCachedClientId = String(parsed?.clientId || '').trim();
     const safeClientId = rawCachedClientId.includes('2815cbc0') ? '' : rawCachedClientId;
+    const safeClientSecret = String(parsed?.clientSecret || '').trim();
+    const resolvedMode: 'shared' | 'custom' =
+      parsed?.keyMode === 'shared' || parsed?.keyMode === 'custom'
+        ? parsed.keyMode
+        : safeClientId && safeClientSecret
+        ? 'custom'
+        : 'shared';
     return {
       ...defaults,
       ...(parsed && typeof parsed === 'object' ? parsed : {}),
+      keyMode: resolvedMode,
       clientId: safeClientId,
+      clientSecret: safeClientSecret,
       marketplaceId:
         String(parsed?.marketplaceId || DEFAULT_MARKETPLACE_ID).trim() || DEFAULT_MARKETPLACE_ID,
       iamArn: String(parsed?.iamArn || '').trim(),
@@ -332,7 +414,7 @@ export function getAllTraderAmazonConnectionsMap(): Record<
 > {
   if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = localStorage.getItem(TRADER_SP_API_TOKENS_STORAGE_KEY);
+    const raw = localStorage.getItem(getTraderSpApiTokensStorageKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -362,7 +444,7 @@ function writeTraderAmazonConnectionLocal(
     if (sellerId.trim()) {
       map[sellerId.trim()] = entry;
     }
-    localStorage.setItem(TRADER_SP_API_TOKENS_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(getTraderSpApiTokensStorageKey(), JSON.stringify(map));
   } catch {
     // ignore storage errors
   }
@@ -635,6 +717,12 @@ export function getResolvedAmazonOAuthClientId(overrideClientId?: string | null)
   const fromOverride = sanitizeProductionClientId(overrideClientId);
   if (fromOverride) return fromOverride;
 
+  const localSettings = getAmazonSpApiSettings();
+  if (localSettings.keyMode === 'custom') {
+    const fromCustom = sanitizeProductionClientId(localSettings.clientId);
+    if (fromCustom) return fromCustom;
+  }
+
   const fromViteEnv = sanitizeProductionClientId(
     (typeof import.meta !== 'undefined' &&
       ((import.meta as any).env?.VITE_AMAZON_CLIENT_ID ||
@@ -655,13 +743,19 @@ export function getResolvedAmazonOAuthClientId(overrideClientId?: string | null)
 
   if (runtimeProductionOAuthClientId) return runtimeProductionOAuthClientId;
 
-  const fromLocalSettings = sanitizeProductionClientId(getAmazonSpApiSettings().clientId);
+  const fromLocalSettings = sanitizeProductionClientId(localSettings.clientId);
   if (fromLocalSettings) return fromLocalSettings;
 
   return sanitizeProductionClientId(AMAZON_OAUTH_CLIENT_ID);
 }
 
 export async function fetchProductionAmazonOAuthClientId(): Promise<string> {
+  const localSettings = getAmazonSpApiSettings();
+  if (localSettings.keyMode === 'custom') {
+    const customClientId = sanitizeProductionClientId(localSettings.clientId);
+    if (customClientId) return customClientId;
+  }
+
   const immediate = getResolvedAmazonOAuthClientId();
   if (immediate) return immediate;
 
@@ -672,7 +766,10 @@ export async function fetchProductionAmazonOAuthClientId(): Promise<string> {
     try {
       const resp = await fetch('/api/amazon/sp-api/oauth-config', {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers: {
+          Accept: 'application/json',
+          ...getMarketerAuthHeaders(),
+        },
       });
       if (!resp.ok) return '';
       const data = await resp.json().catch(() => null);
@@ -825,16 +922,23 @@ export async function exchangeMerchantOAuthCodeForRefreshToken(params: {
   ).trim();
   const resolvedTraderId = String(params.traderId || '').trim();
 
-  // 1. Primary path: backend Express /api/amazon/sp-api/exchange-code (can use server Production Client ID/Secret/App ID)
+  const useCustomKeys =
+    settings.keyMode === 'custom' && Boolean(settings.clientId.trim() && settings.clientSecret.trim());
+
+  // 1. Primary path: backend Express /api/amazon/sp-api/exchange-code (can use server Shared keys or Marketer Custom keys)
   try {
     const res = await fetch('/api/amazon/sp-api/exchange-code', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...getMarketerAuthHeaders(),
+      },
       body: JSON.stringify({
         code: parsed.code,
-        clientId: settings.clientId.trim(),
-        clientSecret: settings.clientSecret.trim(),
-        applicationId: (settings.applicationId || '').trim(),
+        keyMode: useCustomKeys ? 'custom' : 'shared',
+        clientId: useCustomKeys ? settings.clientId.trim() : '',
+        clientSecret: useCustomKeys ? settings.clientSecret.trim() : '',
+        applicationId: useCustomKeys ? (settings.applicationId || '').trim() : '',
         sellerId: resolvedSellerId,
         traderId: resolvedTraderId,
       }),
@@ -943,9 +1047,21 @@ export function saveAmazonSpApiSettings(
   updates: Partial<AmazonSpApiCredentials>
 ): AmazonSpApiCredentials {
   const current = getAmazonSpApiSettings();
+  const nextClientId = (updates.clientId ?? current.clientId).trim();
+  const nextClientSecret = (updates.clientSecret ?? current.clientSecret).trim();
+  const nextMode: 'shared' | 'custom' =
+    updates.keyMode === 'shared' || updates.keyMode === 'custom'
+      ? updates.keyMode
+      : updates.clientId !== undefined || updates.clientSecret !== undefined
+      ? nextClientId && nextClientSecret
+        ? 'custom'
+        : current.keyMode || 'shared'
+      : current.keyMode || (nextClientId && nextClientSecret ? 'custom' : 'shared');
+
   const next: AmazonSpApiCredentials = {
-    clientId: (updates.clientId ?? current.clientId).trim(),
-    clientSecret: (updates.clientSecret ?? current.clientSecret).trim(),
+    keyMode: nextMode,
+    clientId: nextClientId,
+    clientSecret: nextClientSecret,
     applicationId: (updates.applicationId ?? current.applicationId ?? '').trim(),
     marketplaceId:
       (updates.marketplaceId ?? current.marketplaceId ?? DEFAULT_MARKETPLACE_ID).trim() ||
@@ -956,11 +1072,12 @@ export function saveAmazonSpApiSettings(
   };
 
   try {
-    localStorage.setItem(SP_API_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    localStorage.setItem(getSpApiSettingsStorageKey(), JSON.stringify(next));
   } catch {
     // ignore storage quota errors
   }
 
+  const activeUid = getActiveMarketerUid();
   const dbClient =
     typeof (supabaseClient as any)?.from === 'function'
       ? supabaseClient
@@ -970,18 +1087,30 @@ export function saveAmazonSpApiSettings(
 
   if (dbClient) {
     try {
-      const upsertRes = dbClient
-        .from('settings')
-        .upsert({
-          id: 'amazon_sp_api_settings',
-          client_id: next.clientId,
-          client_secret: next.clientSecret,
-          application_id: next.applicationId,
-          marketplace_id: next.marketplaceId,
-          region: next.region,
-          iam_arn: next.iamArn,
-          updated_at: next.updatedAt,
-        });
+      const targetTable = activeUid ? 'marketer_sp_api_settings' : 'settings';
+      const payload = activeUid
+        ? {
+            user_id: activeUid,
+            key_mode: next.keyMode,
+            client_id: next.clientId,
+            client_secret: next.clientSecret,
+            application_id: next.applicationId,
+            marketplace_id: next.marketplaceId,
+            region: next.region,
+            iam_arn: next.iamArn,
+            updated_at: next.updatedAt,
+          }
+        : {
+            id: 'amazon_sp_api_settings',
+            client_id: next.clientId,
+            client_secret: next.clientSecret,
+            application_id: next.applicationId,
+            marketplace_id: next.marketplaceId,
+            region: next.region,
+            iam_arn: next.iamArn,
+            updated_at: next.updatedAt,
+          };
+      const upsertRes = dbClient.from(targetTable).upsert(payload);
       if (upsertRes && typeof (upsertRes as any).then === 'function') {
         (upsertRes as PromiseLike<any>).then(() => {}, () => {});
       }
@@ -3039,6 +3168,9 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
     traderId && traderId !== 'all' ? traderId : traderObj?.id
   );
 
+  const useCustomKeys =
+    settings.keyMode === 'custom' && Boolean(settings.clientId.trim() && settings.clientSecret.trim());
+
   // 1. Primary path: Express backend SP-API real pull endpoint (/api/amazon/sp-api/pull-products)
   // Exchanges Refresh Token at https://api.amazon.com/auth/o2/token, then calls
   // GET /listings/2021-08-01/items/{sellerId} and GET /catalog/2022-04-01/items
@@ -3049,15 +3181,17 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...getMarketerAuthHeaders(),
       },
       body: JSON.stringify({
         traderId: targetTraderId,
         merchantId: targetTraderId,
         sellerId: resolvedSellerId,
         refreshToken: resolvedRefreshToken,
-        clientId: settings.clientId.trim(),
-        clientSecret: settings.clientSecret.trim(),
-        applicationId: (settings.applicationId || '').trim(),
+        keyMode: useCustomKeys ? 'custom' : 'shared',
+        clientId: useCustomKeys ? settings.clientId.trim() : '',
+        clientSecret: useCustomKeys ? settings.clientSecret.trim() : '',
+        applicationId: useCustomKeys ? (settings.applicationId || '').trim() : '',
         marketplaceId: settings.marketplaceId || DEFAULT_MARKETPLACE_ID,
         region: settings.region || 'eu-west-1',
       }),
@@ -3258,7 +3392,7 @@ export interface CompetitorSyncCandidate {
 export function getLocalCompetitorPricesMap(): Record<string, CompetitorPriceRecord> {
   if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = localStorage.getItem(COMPETITOR_PRICES_STORAGE_KEY);
+    const raw = localStorage.getItem(getCompetitorPricesStorageKey());
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -3309,7 +3443,7 @@ export function saveCompetitorPricesLocally(records: CompetitorPriceRecord[]): v
       if (pid) map[pid] = normalized;
       if (cleanAsin) map[cleanAsin] = normalized;
     }
-    localStorage.setItem(COMPETITOR_PRICES_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(getCompetitorPricesStorageKey(), JSON.stringify(map));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(RADAR_COMPETITOR_PRICES_UPDATED_EVENT));
     }
@@ -3425,8 +3559,10 @@ export async function syncCompetitorPricesAfterImport(
   const resolvedSellerId = String(
     traderCredOverride?.sellerId || traderConn.sellerId || fallbackConn?.sellerId || DEFAULT_TRADER_ID
   ).trim();
+  const useCustomKeys =
+    settings.keyMode === 'custom' && Boolean(settings.clientId.trim() && settings.clientSecret.trim());
   const spApiConfigured = Boolean(
-    settings.clientId.trim() && settings.clientSecret.trim() && resolvedRefreshToken
+    resolvedRefreshToken && (settings.keyMode === 'shared' || useCustomKeys)
   );
 
   if (uniqueItems.length === 0) {
@@ -3781,16 +3917,27 @@ export async function wipeEntireAppDatabaseAndStorage(): Promise<{ success: bool
     }
 
     if (typeof localStorage !== 'undefined') {
-      const globalSettings = localStorage.getItem(SP_API_SETTINGS_STORAGE_KEY);
-      const profile = localStorage.getItem('radar_store_profile_v1');
-      
+      const settingsKey = getSpApiSettingsStorageKey();
+      const preservedEntries: Array<[string, string]> = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (
+          k === settingsKey ||
+          k === SP_API_SETTINGS_STORAGE_KEY ||
+          k === 'radar_store_profile_v1' ||
+          k.startsWith('sb-') ||
+          k.startsWith('merchant_radar_')
+        ) {
+          const val = localStorage.getItem(k);
+          if (val !== null) preservedEntries.push([k, val]);
+        }
+      }
+
       localStorage.clear();
 
-      if (globalSettings) {
-        localStorage.setItem(SP_API_SETTINGS_STORAGE_KEY, globalSettings);
-      }
-      if (profile) {
-        localStorage.setItem('radar_store_profile_v1', profile);
+      for (const [k, v] of preservedEntries) {
+        localStorage.setItem(k, v);
       }
       localStorage.setItem('radar_app_wiped_flag', 'true');
     }
@@ -3810,7 +3957,8 @@ export async function wipeEntireAppDatabaseAndStorage(): Promise<{ success: bool
 export function purgeFakeCompetitors(): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const raw = localStorage.getItem(COMPETITOR_PRICES_STORAGE_KEY);
+    const key = getCompetitorPricesStorageKey();
+    const raw = localStorage.getItem(key);
     if (!raw) return;
     const map = JSON.parse(raw);
     if (!map || typeof map !== 'object') return;
@@ -3829,7 +3977,7 @@ export function purgeFakeCompetitors(): void {
       }
       cleaned[k] = rec;
     }
-    localStorage.setItem(COMPETITOR_PRICES_STORAGE_KEY, JSON.stringify(cleaned));
+    localStorage.setItem(key, JSON.stringify(cleaned));
   } catch {}
 }
 

@@ -24,6 +24,9 @@ import {
   Check,
   Gauge,
   Contrast,
+  Copy,
+  Mail,
+  BadgeCheck,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { usePerformanceMode } from '../context/PerformanceModeContext';
@@ -37,6 +40,7 @@ import {
   RADAR_COMPETITOR_PRICES_UPDATED_EVENT,
   RADAR_GLOBAL_SP_API_BANNER,
   getAmazonSpApiSettings,
+  getMarketerAuthHeaders,
   invokeAmazonSpApiSyncEdgeFunction,
   isAmazonSpApiConfigured,
   sanitizeProductPullError,
@@ -110,16 +114,21 @@ function getPermissionLabel(perm: NotificationPermission | 'unsupported'): {
 export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   onShowToast,
 }) => {
-  const { profile, user, updateStoreProfile } = useAuth();
+  const { profile, user, isOwner, updateStoreProfile } = useAuth();
   const { resolvedColorMode, setThemeVariant, isHighContrast, setHighContrast } = useTheme();
   const { isPerformanceMode, isSlowNetworkDetected, setPerformanceMode } = usePerformanceMode();
 
+  const fallbackMarketerName = isOwner
+    ? 'مؤسس النظام'
+    : profile?.email?.split('@')[0] || user?.email?.split('@')[0] || 'مسوق رادار';
+
   // Profile fields
-  const [displayName, setDisplayName] = useState(profile?.displayName || 'مؤسس النظام');
-  const [storeName, setStoreName] = useState(profile?.storeName || 'رادار التاجر المصري');
+  const [displayName, setDisplayName] = useState(profile?.displayName || fallbackMarketerName);
+  const [storeName, setStoreName] = useState(profile?.storeName || 'مساحة المسوق — رادار');
   const [contactPhone, setContactPhone] = useState(profile?.contactPhone || '');
   const [city, setCity] = useState(profile?.city || 'القاهرة');
   const [preferredCurrency, setPreferredCurrency] = useState(profile?.preferredCurrency || 'EGP');
+  const [copiedUid, setCopiedUid] = useState(false);
 
   // Notification channels state (WhatsApp vs Browser)
   const [channelPrefs, setChannelPrefs] = useState<AccountNotificationChannelPrefs>(() =>
@@ -132,12 +141,16 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   const [isSavingChannels, setIsSavingChannels] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // Amazon SP-API (Supabase Edge Function) settings
+  // Amazon SP-API (Marketer Custom or Shared Platform) settings
   const [spApiCreds, setSpApiCreds] = useState(() => getAmazonSpApiSettings());
   const [showSpApiSecrets, setShowSpApiSecrets] = useState(false);
+  const [isSavingSpApi, setIsSavingSpApi] = useState(false);
   const [isSyncingSpApi, setIsSyncingSpApi] = useState(false);
   const [isFetchingCompetitors, setIsFetchingCompetitors] = useState(false);
   const [spApiFeedback, setSpApiFeedback] = useState<string | null>(null);
+  const [sharedAppAvailable, setSharedAppAvailable] = useState<boolean>(false);
+  const [sharedClientIdHint, setSharedClientIdHint] = useState<string>('');
+  const [hasSavedCustomSecret, setHasSavedCustomSecret] = useState<boolean>(false);
 
   // Full app wipe state
   const [showWipeModal, setShowWipeModal] = useState(false);
@@ -165,13 +178,61 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
 
   useEffect(() => {
     if (profile) {
-      setDisplayName(profile.displayName || 'مؤسس النظام');
-      setStoreName(profile.storeName || 'رادار التاجر المصري');
+      setDisplayName(profile.displayName || fallbackMarketerName);
+      setStoreName(profile.storeName || 'مساحة المسوق — رادار');
       setContactPhone(profile.contactPhone || '');
       setCity(profile.city || 'القاهرة');
       setPreferredCurrency(profile.preferredCurrency || 'EGP');
     }
-  }, [profile]);
+  }, [profile, fallbackMarketerName]);
+
+  // Load marketer SP-API settings & shared platform status from backend cleanly
+  useEffect(() => {
+    let active = true;
+    setSpApiCreds(getAmazonSpApiSettings());
+
+    if (typeof fetch !== 'function') return () => { active = false; };
+
+    fetch('/api/amazon/sp-api/oauth-config', {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...getMarketerAuthHeaders() },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const cid = String(data.clientId || '').trim();
+        setSharedAppAvailable(Boolean(cid));
+        setSharedClientIdHint(cid ? `${cid.slice(0, 14)}...` : '');
+      })
+      .catch(() => {});
+
+    if (user?.uid) {
+      fetch('/api/marketer/sp-api-settings', {
+        method: 'GET',
+        headers: { Accept: 'application/json', ...getMarketerAuthHeaders() },
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!active || !data?.settings) return;
+          const s = data.settings;
+          setHasSavedCustomSecret(Boolean(s.hasClientSecret));
+          setSpApiCreds((prev) => ({
+            ...prev,
+            keyMode: s.keyMode === 'custom' ? 'custom' : s.keyMode === 'shared' ? 'shared' : prev.keyMode || 'shared',
+            clientId: s.clientId || prev.clientId || '',
+            applicationId: s.applicationId || prev.applicationId || '',
+            marketplaceId: s.marketplaceId || prev.marketplaceId || DEFAULT_MARKETPLACE_ID,
+            iamArn: s.iamArn || prev.iamArn || '',
+            region: s.region || prev.region || 'eu-west-1',
+          }));
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [user?.uid]);
 
   useEffect(() => {
     let mounted = true;
@@ -349,13 +410,59 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
     }
   };
 
-  const handleSaveSpApiCreds = () => {
-    const saved = saveAmazonSpApiSettings(spApiCreds);
-    setSpApiCreds(saved);
-    const msg = 'تم حفظ إعدادات ربط Amazon SP-API للمزامنة عبر Supabase Edge Function.';
-    setSpApiFeedback(msg);
-    setStatusMessage(msg);
-    onShowToast?.(msg);
+  const handleSaveSpApiCreds = async () => {
+    if (spApiCreds.keyMode === 'custom' && !spApiCreds.clientId.trim()) {
+      const msg = 'يرجى إدخال Client ID لتطبيقك الخاص أو اختيار استخدام مفاتيح التطبيق المشترك.';
+      setSpApiFeedback(msg);
+      onShowToast?.(msg);
+      return;
+    }
+
+    setIsSavingSpApi(true);
+    try {
+      const saved = saveAmazonSpApiSettings(spApiCreds);
+      setSpApiCreds(saved);
+
+      if (user?.uid && typeof fetch === 'function') {
+        try {
+          const resp = await fetch('/api/marketer/sp-api-settings', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              ...getMarketerAuthHeaders(),
+            },
+            body: JSON.stringify({
+              keyMode: saved.keyMode || 'shared',
+              clientId: saved.clientId,
+              clientSecret: saved.clientSecret,
+              applicationId: saved.applicationId || '',
+              marketplaceId: saved.marketplaceId || DEFAULT_MARKETPLACE_ID,
+              iamArn: saved.iamArn || '',
+              region: saved.region || 'eu-west-1',
+            }),
+          });
+          if (resp.ok) {
+            const json = await resp.json().catch(() => null);
+            if (json?.settings?.hasClientSecret) {
+              setHasSavedCustomSecret(true);
+            }
+          }
+        } catch {
+          // non-blocking local fallback already persisted
+        }
+      }
+
+      const msg =
+        saved.keyMode === 'shared'
+          ? 'تم تفعيل وحفظ وضع مفاتيح التطبيق المشترك (رادار) لحسابك بنجاح.'
+          : 'تم حفظ مفاتيح تطبيق Amazon SP-API الخاصة بك بنجاح.';
+      setSpApiFeedback(msg);
+      setStatusMessage(msg);
+      onShowToast?.(msg);
+    } finally {
+      setIsSavingSpApi(false);
+    }
   };
 
   const handleSyncViaSpApiEdge = async () => {
@@ -383,11 +490,12 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   };
 
   const handleConnectAndFetchCompetitorPrices = async () => {
+    const useCustom = spApiCreds.keyMode === 'custom';
     if (
-      !spApiCreds.clientId.trim() ||
-      !spApiCreds.clientSecret.trim()
+      useCustom &&
+      (!spApiCreds.clientId.trim() || (!spApiCreds.clientSecret.trim() && !hasSavedCustomSecret))
     ) {
-      const msg = 'يرجى إدخال Client ID و Client Secret أولاً لربط SP-API.';
+      const msg = 'يرجى إدخال Client ID و Client Secret أولاً لربط SP-API، أو استخدام مفاتيح التطبيق المشترك.';
       setSpApiFeedback(msg);
       onShowToast?.(msg);
       return;
@@ -417,7 +525,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
 
       if (candidates.length === 0) {
         const msg =
-          'تم ربط SP-API وحفظ المفاتيح بنجاح. لا توجد منتجات برمز ASIN حالياً في قاعدة البيانات لجلب أسعار المنافسين لها.';
+          'تم ربط SP-API وحفظ الإعدادات بنجاح. لا توجد منتجات برمز ASIN حالياً في قاعدة البيانات لجلب أسعار المنافسين لها.';
         setSpApiFeedback(msg);
         setStatusMessage(msg);
         onShowToast?.(msg);
@@ -446,24 +554,35 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   };
 
   const permBadge = getPermissionLabel(browserPermission);
-  const accountEmail = profile?.email || user?.email || 'jassmeinnour@gmail.com';
+  const accountEmail = profile?.email || user?.email || '';
+  const marketerUid = user?.uid || profile?.uid || '—';
+  const isCustomKeyMode = spApiCreds.keyMode === 'custom';
+
+  const handleCopyUserId = () => {
+    if (!marketerUid || marketerUid === '—') return;
+    try {
+      navigator.clipboard?.writeText(marketerUid);
+      setCopiedUid(true);
+      setTimeout(() => setCopiedUid(false), 1800);
+    } catch {}
+  };
 
   return (
     <section
       dir="rtl"
-      aria-label="إعدادات الحساب وتفضيلات التنبيهات"
+      aria-label="حسابي وإعدادات المسوق وتفضيلات التنبيهات"
       className="max-w-5xl mx-auto space-y-6 font-['Cairo'] text-[var(--text-primary)]"
     >
       {/* Page Header */}
       <header className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
         <div className="space-y-1">
           <h1 className="text-xl sm:text-2xl font-black text-[var(--text-primary)] font-['Alexandria']">
-            إعدادات الحساب والتنبيهات
+            حسابي وإعدادات المسوق
           </h1>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-            إدارة بيانات الحساب التجاري ومظهر التطبيق وتفضيلات استقبال تنبيهات الأسعار ·{' '}
+            إدارة بيانات حساب المسوق ومفاتيح Amazon SP-API وتفضيلات التنبيهات ·{' '}
             <span className="text-[var(--text-primary)] font-mono" dir="ltr">
-              {accountEmail}
+              {accountEmail || 'غير مسجل'}
             </span>
           </p>
         </div>
@@ -481,6 +600,74 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
           </strong>
         </div>
       </header>
+
+      {/* Marketer Identity & Isolation Card (حسابي) */}
+      <div
+        data-testid="my-account-card"
+        aria-label="حسابي - بيانات المسوق"
+        className="bg-[var(--card-bg)] border border-amber-500/35 rounded-2xl p-6 space-y-4 shadow-sm"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--divider-color)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+              <BadgeCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-[var(--text-primary)]">
+                حسابي (ملف المسوق المعزول)
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {isOwner
+                  ? 'حساب المؤسس — مدير المنصة مع عزل كامل لبياناتك'
+                  : 'حساب مسوق مستقل — التجار لا يملكون تسجيل دخول ويتم إدارتهم من حسابك فقط'}
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-black px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 self-start sm:self-center">
+            {isOwner ? 'المؤسس (Super Admin)' : 'مسوق معتمد'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--card-border)] space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--text-secondary)]">
+              <Mail className="w-3.5 h-3.5 text-amber-400" />
+              <span>البريد الإلكتروني للمسوق</span>
+            </div>
+            <div
+              data-testid="my-account-email"
+              dir="ltr"
+              className="text-sm font-mono font-bold text-[var(--text-primary)] text-left break-all"
+            >
+              {accountEmail || '—'}
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[var(--surface-subtle)] border border-[var(--card-border)] space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[var(--text-secondary)]">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span>معرّف المسوق الخاص (user_id)</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyUserId}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                <span>{copiedUid ? 'تم النسخ' : 'نسخ'}</span>
+              </button>
+            </div>
+            <div
+              data-testid="my-account-user-id"
+              dir="ltr"
+              className="text-xs sm:text-sm font-mono font-bold text-[var(--text-primary)] text-left break-all"
+            >
+              {marketerUid}
+            </div>
+          </div>
+        </div>
+      </div>
 
       {statusMessage && (
         <div
@@ -990,7 +1177,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
         </div>
       </form>
 
-      {/* Amazon SP-API Settings Section (Server-side Supabase Edge Function) */}
+      {/* Amazon SP-API Settings Section (Marketer Custom Keys or Shared Platform Keys) */}
       <div
         aria-label="إعدادات ربط أمازون SP-API"
         className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5"
@@ -999,19 +1186,79 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
           <div className="space-y-1">
             <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
               <Key className="w-5 h-5 text-amber-400" />
-              <span>ربط أمازون SP-API الرسمي (Production Credentials)</span>
+              <span>ربط أمازون SP-API الرسمي (تطبيقك الخاص أو التطبيق المشترك)</span>
             </h2>
             <p className="text-xs text-slate-400">
-              تُستخدم مفاتيح التطبيق (Client ID و Client Secret و Application ID) مع Refresh Token الخاص بكل تاجر للسحب المباشر من خادم Amazon SP-API.
+              اختر استخدام مفاتيح تطبيق رادار المشترك أو أدخل مفاتيح تطبيقك الخاص (Client ID و Client Secret و Application ID) للسحب المباشر من أمازون.
             </p>
           </div>
           <span
             className={`text-xs font-black ${
-              isAmazonSpApiConfigured(spApiCreds) ? 'text-emerald-400' : 'text-amber-400'
+              !isCustomKeyMode || isAmazonSpApiConfigured(spApiCreds)
+                ? 'text-emerald-400'
+                : 'text-amber-400'
             }`}
           >
-            {isAmazonSpApiConfigured(spApiCreds) ? 'بيانات الربط مكتملة' : 'بانتظار إدخال المفاتيح'}
+            {!isCustomKeyMode
+              ? 'مفعل: التطبيق المشترك'
+              : isAmazonSpApiConfigured(spApiCreds) || (spApiCreds.clientId.trim() && hasSavedCustomSecret)
+              ? 'بيانات تطبيقك مكتملة'
+              : 'بانتظار إدخال مفاتيح تطبيقك'}
           </span>
+        </div>
+
+        {/* Key Source Mode Switcher */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="مصدر مفاتيح Amazon SP-API">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={!isCustomKeyMode}
+            data-testid="sp-api-mode-shared"
+            onClick={() => {
+              const updated = saveAmazonSpApiSettings({ ...spApiCreds, keyMode: 'shared' });
+              setSpApiCreds(updated);
+              setSpApiFeedback('تم التبديل إلى مفاتيح التطبيق المشترك لرادار.');
+            }}
+            className={`p-4 rounded-xl border text-right transition-all cursor-pointer flex flex-col gap-1.5 ${
+              !isCustomKeyMode
+                ? 'bg-emerald-500/15 border-emerald-400 text-white'
+                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            <span className="text-xs font-black flex items-center justify-between">
+              <span>استخدام مفاتيح التطبيق المشترك (رادار)</span>
+              {!isCustomKeyMode && <Check className="w-4 h-4 text-emerald-400" />}
+            </span>
+            <span className="text-[11px] text-slate-400 leading-relaxed">
+              تعمل تلقائياً لجميع التجار المضافين في حسابك دون الحاجة لإنشاء تطبيق مطور على أمازون
+              {sharedAppAvailable && sharedClientIdHint ? ` (${sharedClientIdHint})` : ''}.
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={isCustomKeyMode}
+            data-testid="sp-api-mode-custom"
+            onClick={() => {
+              const updated = saveAmazonSpApiSettings({ ...spApiCreds, keyMode: 'custom' });
+              setSpApiCreds(updated);
+              setSpApiFeedback('تم اختيار مفاتيح التطبيق الخاص بك — أدخل Client ID و Client Secret و Application ID ثم احفظ.');
+            }}
+            className={`p-4 rounded-xl border text-right transition-all cursor-pointer flex flex-col gap-1.5 ${
+              isCustomKeyMode
+                ? 'bg-amber-500/15 border-amber-400 text-white'
+                : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            <span className="text-xs font-black flex items-center justify-between">
+              <span>استخدام مفاتيح التطبيق الخاص بي</span>
+              {isCustomKeyMode && <Check className="w-4 h-4 text-amber-400" />}
+            </span>
+            <span className="text-[11px] text-slate-400 leading-relaxed">
+              أدخل Client ID و Client Secret و Application ID الخاصة بتطبيق SP-API المسجل باسمك.
+            </span>
+          </button>
         </div>
 
         {/* Amazon Linked Account Security Warning */}
@@ -1024,17 +1271,22 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
           <div className="space-y-1 text-xs">
             <p className="font-black text-rose-300">{FOUNDER_AMAZON_WARNING_TEXT}</p>
             <p className="text-rose-200/85 leading-relaxed">
-              لا تدخل على Seller Central بحساب التاجر أبداً لتجنب ربط أو إغلاق الحسابين من أمازون. الطريقة الوحيدة المعتمدة: التاجر يدخل بنفسه على حسابه ويوافق على رادار عبر SP-API OAuth، والمؤسس يستلم Refresh Token فقط.
+              لا تدخل على Seller Central بحساب التاجر أبداً لتجنب ربط أو إغلاق الحسابين من أمازون. الطريقة الوحيدة المعتمدة: التاجر يدخل بنفسه على حسابه ويوافق عبر SP-API OAuth، والمسوق يستلم Refresh Token فقط.
             </p>
           </div>
         </div>
 
         {/* Global Radar SP-API Keys Banner */}
-        <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-black">
-          {RADAR_GLOBAL_SP_API_BANNER}
+        <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-black space-y-1">
+          <div>{RADAR_GLOBAL_SP_API_BANNER}</div>
+          <div className="text-[11px] font-bold text-amber-200/80">
+            {!isCustomKeyMode
+              ? `الوضع النشط: التطبيق المشترك لرادار ${sharedAppAvailable ? '(جاهز على الخادم ✓)' : '— في انتظار ضبط متغيرات الخادم أو اختر مفاتيحك الخاصة'}`
+              : 'الوضع النشط: استخدام مفاتيح تطبيق Amazon SP-API الخاص بحسابك'}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${!isCustomKeyMode ? 'opacity-75' : ''}`}>
           <div>
             <label
               htmlFor="sp-api-client-id"
@@ -1071,7 +1323,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
                 onChange={(e) =>
                   setSpApiCreds((prev) => ({ ...prev, clientSecret: e.target.value }))
                 }
-                placeholder="amzn1.oa2-cs.v1..."
+                placeholder={hasSavedCustomSecret ? '•••••••• (محفوظ على الخادم)' : 'amzn1.oa2-cs.v1...'}
                 className="w-full h-10 pl-10 pr-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
               />
               <button
@@ -1158,11 +1410,12 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
         <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
           <button
             type="button"
+            disabled={isSavingSpApi}
             onClick={handleSaveSpApiCreds}
-            className="min-h-[40px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors"
+            className="min-h-[40px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
           >
             <Save className="w-4 h-4" />
-            <span>حفظ إعدادات SP-API</span>
+            <span>{isSavingSpApi ? 'جاري الحفظ...' : 'حفظ إعدادات SP-API'}</span>
           </button>
 
           <button
@@ -1197,7 +1450,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
               تفريغ التطبيق بالكامل - للبدء من جديد
             </h2>
             <p className="text-xs text-rose-300/80 leading-relaxed">
-              سيتم حذف كل المنتجات والفواتير وأسعار المنافسين - ولن يمكن التراجع - سيبقى حساب المؤسس ومفاتيح رادار (Client ID / Client Secret) فقط
+              سيتم حذف كل المنتجات والفواتير وأسعار المنافسين في مساحة حسابك - ولن يمكن التراجع - سيبقى حسابك ومفاتيح SP-API الخاصة بك فقط
             </p>
           </div>
         </div>

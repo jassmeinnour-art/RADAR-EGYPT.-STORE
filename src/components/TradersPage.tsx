@@ -703,9 +703,10 @@ const TraderCard: React.FC<{
 TraderCard.displayName = 'TraderCard';
 
 export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectTrader }) => {
-  const { user, profile, isOwner } = useAuth();
+  const { user, profile } = useAuth();
   const userEmail = (user?.email || profile?.email || '').trim().toLowerCase();
-  const isFounder = Boolean(user && !user.isAnonymous && isOwner && userEmail === OWNER_EMAIL);
+  const activeAccountKey = String(user?.uid || userEmail || '').trim();
+  const isAuthenticatedMarketer = Boolean(user && !user.isAnonymous && activeAccountKey);
 
   const [traders, setTraders] = useState<Trader[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -744,14 +745,14 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
   };
 
   const fetchTraders = async (targetPage = 1, forceFresh = false) => {
-    if (!isFounder) {
+    if (!isAuthenticatedMarketer) {
       setTraders([]);
       setIsLoading(false);
       return;
     }
 
-    const cacheKey = `traders_${userEmail}_all`;
-    const dropdownCacheKey = `traders_dropdown_options_${userEmail}_v2`;
+    const cacheKey = `traders_${activeAccountKey}_all`;
+    const dropdownCacheKey = `traders_dropdown_options_${activeAccountKey}_v2`;
     const cached = !forceFresh ? dataCache.getStale<Trader[]>(cacheKey) : null;
 
     if (cached) {
@@ -855,7 +856,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
       window.removeEventListener(RADAR_COMPETING_STORES_UPDATED_EVENT, handleCompetingStoresUpdated);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userEmail, isFounder]);
+  }, [activeAccountKey, isAuthenticatedMarketer]);
 
   const handleEditTrader = (trader: Trader) => {
     setSelectedTrader(trader);
@@ -940,7 +941,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
 
   const handleDeleteTrader = async (e: React.MouseEvent, trader: Trader) => {
     e.stopPropagation();
-    if (!isFounder) return;
+    if (!isAuthenticatedMarketer) return;
     if (!window.confirm(`هل أنت متأكد من حذف التاجر "${trader.seller_name}" نهائياً مع كافة منتجاته ومخزونه وفواتيره؟`)) {
       return;
     }
@@ -1221,9 +1222,9 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
             <Users className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-xl font-black text-white">إدارة التجار الموحدة (لوحة المؤسس) 📚</h2>
+            <h2 className="text-xl font-black text-white">إدارة التجار الموحدة 📚</h2>
             <p className="text-xs text-slate-400">
-              التجار سجلات بيانات يديرها المؤسس فقط — إجمالي السجلات: {traders.length} تاجر
+              التجار سجلات بيانات يديرها المسوق فقط (بدون تسجيل دخول للتجار) — إجمالي السجلات: {traders.length} تاجر
             </p>
           </div>
         </div>

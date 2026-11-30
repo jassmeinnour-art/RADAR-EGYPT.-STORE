@@ -1,10 +1,24 @@
 import { Product, Trader } from '../lib/supabase';
-import { saveCompetitorPricesLocally } from './sellerCentralExcelImporter';
+import {
+  getActiveMarketerUid,
+  getMarketerAuthHeaders,
+  saveCompetitorPricesLocally,
+} from './sellerCentralExcelImporter';
 
 export const RADAR_COMPETING_STORES_UPDATED_EVENT = 'radar_competing_stores_updated';
 const STORAGE_PREFIX = 'radar_competing_stores_';
 const LAST_DAILY_CHECK_KEY = 'radar_competing_stores_last_daily_check_v1';
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+function getCompetingStoresStorageKey(traderId: string): string {
+  const uid = getActiveMarketerUid();
+  return uid ? `${STORAGE_PREFIX}${uid}_${traderId}` : `${STORAGE_PREFIX}${traderId}`;
+}
+
+function getLastDailyCheckStorageKey(): string {
+  const uid = getActiveMarketerUid();
+  return uid ? `${LAST_DAILY_CHECK_KEY}_${uid}` : LAST_DAILY_CHECK_KEY;
+}
 
 export interface HarvestedStoreProduct {
   id: string;
@@ -140,7 +154,7 @@ export function resolveTraderMerchantSellerId(trader?: Partial<Trader> | null): 
 export function getTraderCompetingStores(traderId: string): CompetingStoreItem[] {
   if (typeof localStorage === 'undefined' || !traderId) return [];
   try {
-    const raw = localStorage.getItem(`${STORAGE_PREFIX}${traderId}`);
+    const raw = localStorage.getItem(getCompetingStoresStorageKey(traderId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -155,7 +169,7 @@ export function saveTraderCompetingStores(
 ): void {
   if (typeof localStorage === 'undefined' || !traderId) return;
   try {
-    localStorage.setItem(`${STORAGE_PREFIX}${traderId}`, JSON.stringify(stores));
+    localStorage.setItem(getCompetingStoresStorageKey(traderId), JSON.stringify(stores));
     syncConfirmedStorePricesToCompetitorCache(stores);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
@@ -386,7 +400,10 @@ export async function harvestSingleCompetingStore(params: {
 
   const res = await fetch('/api/ai/harvest-store', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...getMarketerAuthHeaders(),
+    },
     body: JSON.stringify({
       storeUrl: cleanUrl,
       merchantSellerId,
@@ -556,7 +573,7 @@ export async function checkAllCompetingStoresDaily(
   const nowMs = Date.now();
   let lastGlobalCheckMs = 0;
   if (typeof localStorage !== 'undefined') {
-    const raw = localStorage.getItem(LAST_DAILY_CHECK_KEY);
+    const raw = localStorage.getItem(getLastDailyCheckStorageKey());
     if (raw) {
       const parsed = Date.parse(raw);
       if (Number.isFinite(parsed)) lastGlobalCheckMs = parsed;
@@ -607,7 +624,7 @@ export async function checkAllCompetingStoresDaily(
     }
 
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LAST_DAILY_CHECK_KEY, new Date(nowMs).toISOString());
+      localStorage.setItem(getLastDailyCheckStorageKey(), new Date(nowMs).toISOString());
     }
   }
 

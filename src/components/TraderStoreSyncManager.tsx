@@ -24,7 +24,7 @@ import {
 import { RADAR_PULL_TO_REFRESH_EVENT } from './PullToRefresh';
 import { isMaintenanceModeActive, MAINTENANCE_MODE_BLOCK_MESSAGE } from '../utils/maintenanceMode';
 import { supabaseClient } from '../lib/supabase';
-import { getAmazonSpApiSettings } from '../utils/sellerCentralExcelImporter';
+import { getAmazonSpApiSettings, getMarketerAuthHeaders } from '../utils/sellerCentralExcelImporter';
 import { SpApiDiagnosticTool } from './SpApiDiagnosticTool';
 
 export interface AmazonEnvVarCheckResult {
@@ -253,7 +253,9 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
     try {
       let loadedTraders: ConnectedTrader[] = [];
       try {
-        const resTraders = await fetch('/api/traders');
+        const resTraders = await fetch('/api/traders', {
+          headers: getMarketerAuthHeaders(),
+        });
         const dataTraders = await resTraders.json();
         if (dataTraders.success && Array.isArray(dataTraders.traders)) {
           loadedTraders = dataTraders.traders;
@@ -295,7 +297,9 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
       // Fetch products for all or selected
       if (loadedTraders.length > 0) {
         const targetId = selectedTraderId === 'all' ? loadedTraders[0].id : selectedTraderId;
-        const resProds = await fetch(`/api/traders/${targetId}/products`);
+        const resProds = await fetch(`/api/traders/${targetId}/products`, {
+          headers: getMarketerAuthHeaders(),
+        });
         const dataProds = await resProds.json();
         if (dataProds.success && dataProds.products) {
           setProducts(dataProds.products);
@@ -343,7 +347,7 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
     try {
       const res = await fetch('/api/connect-store', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getMarketerAuthHeaders() },
         body: JSON.stringify({
           seller_name: traderName,
           email: storeEmail,
@@ -403,7 +407,7 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
     try {
       const res = await fetch('/api/sync-inventory', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getMarketerAuthHeaders() },
         body: JSON.stringify({ trader_id: traderId || 'all' }),
       });
 
@@ -424,7 +428,10 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
     if (!window.confirm(`هل أنت تأكد من إلغاء ربط متجر "${seller_name}"؟`)) return;
 
     try {
-      const res = await fetch(`/api/traders/${traderId}`, { method: 'DELETE' });
+      const res = await fetch(`/api/traders/${traderId}`, {
+        method: 'DELETE',
+        headers: getMarketerAuthHeaders(),
+      });
       const data = await res.json();
       if (data.success) {
         if (onShowToast) onShowToast(`🗑️ ${data.message}`);

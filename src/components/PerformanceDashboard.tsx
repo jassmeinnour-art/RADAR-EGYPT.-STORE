@@ -33,7 +33,7 @@ import {
   supabase,
   isDemoOrOrphanProduct,
 } from '../lib/supabase';
-import { useAuth, OWNER_EMAIL } from '../context/AuthContext';
+import { useAuth } from '../context/AuthContext';
 import { usePerformanceMode } from '../context/PerformanceModeContext';
 import { DeferredViewportMount } from './DeferredViewportMount';
 import { RADAR_PULL_TO_REFRESH_EVENT } from './PullToRefresh';
@@ -107,6 +107,7 @@ export const PerformanceDashboard: React.FC<PerformanceDashboardProps> = ({
   const { user, profile } = useAuth();
   const { isPerformanceMode } = usePerformanceMode();
   const activeEmail = String(user?.email || profile?.email || '').trim().toLowerCase();
+  const activeAccountKey = String(user?.uid || activeEmail || '').trim();
 
   const [activeChartView, setActiveChartView] = useState<'overview' | 'profit_margin' | 'orders_growth'>('overview');
   const [dateRange, setDateRange] = useState<'30d' | '14d' | '7d'>('30d');
@@ -185,17 +186,12 @@ export const PerformanceDashboard: React.FC<PerformanceDashboardProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [propProducts, activeEmail]);
+  }, [propProducts, activeAccountKey]);
 
   useEffect(() => {
     // Only skip automatic query when neither authenticated nor passed explicit products in isolated tests
-    if (!activeEmail && Array.isArray(propProducts)) {
+    if (!activeAccountKey && Array.isArray(propProducts)) {
       setDbProducts(propProducts);
-      setDbInvoices([]);
-      return;
-    }
-    if (activeEmail && activeEmail !== OWNER_EMAIL) {
-      setDbProducts([]);
       setDbInvoices([]);
       return;
     }
@@ -205,7 +201,7 @@ export const PerformanceDashboard: React.FC<PerformanceDashboardProps> = ({
     };
     window.addEventListener(RADAR_PULL_TO_REFRESH_EVENT, handleRefresh);
     return () => window.removeEventListener(RADAR_PULL_TO_REFRESH_EVENT, handleRefresh);
-  }, [loadReportsData, activeEmail, propProducts]);
+  }, [loadReportsData, activeAccountKey, propProducts]);
 
   const effectiveProducts = useMemo(() => {
     if (Array.isArray(propProducts) && dbProducts.length === 0) {

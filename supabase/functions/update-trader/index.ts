@@ -44,48 +44,40 @@ Deno.serve(async (req: Request) => {
 
     const admin = createClient(supabaseUrl, supabaseServiceKey);
 
-    // Verify caller identity: require valid founder JWT if bearer token is not the anon key
+    // Verify caller identity: require valid authenticated marketer JWT or founder fallback
     const authHeader = req.headers.get('Authorization') || req.headers.get('authorization') || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
     const body = await req.json();
 
-    let verifiedFounderUid: string | null = null;
+    let verifiedCallerUid: string | null = null;
+    let verifiedCallerEmail: string | null = null;
     if (token && token !== supabaseAnonKey) {
       const { data: userData, error: userErr } = await admin.auth.getUser(token);
       if (userErr || !userData?.user) {
         return new Response(
           JSON.stringify({
             success: false,
-            error: userErr?.message || 'Unauthorized: invalid founder session token',
+            error: userErr?.message || 'Unauthorized: invalid marketer session token',
             code: '401',
           }),
           { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
-      const callerEmail = String(userData.user.email || '').trim().toLowerCase();
-      if (callerEmail !== FOUNDER_EMAIL) {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            error: `Forbidden: account ${callerEmail} is not authorized as founder`,
-            code: '403',
-          }),
-          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
-      verifiedFounderUid = userData.user.id;
+      verifiedCallerUid = userData.user.id;
+      verifiedCallerEmail = String(userData.user.email || '').trim().toLowerCase();
     } else {
       const requestedFounderEmail = String(body?.founderEmail || '').trim().toLowerCase();
       if (requestedFounderEmail !== FOUNDER_EMAIL) {
         return new Response(
           JSON.stringify({
             success: false,
-            error: 'Unauthorized: founder authentication required to update traders',
+            error: 'Unauthorized: marketer authentication required to update traders',
             code: '401',
           }),
           { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
+      verifiedCallerEmail = requestedFounderEmail;
     }
 
     const traderId = String(body?.traderId || body?.id || '').trim();
@@ -99,6 +91,23 @@ Deno.serve(async (req: Request) => {
         }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
+    }
+
+    // Verify trader ownership before modifying (unless caller is the Founder admin)
+    if (verifiedCallerUid && verifiedCallerEmail !== FOUNDER_EMAIL) {
+      let ownershipQuery = admin.from('traders').select('id, user_id');
+      ownershipQuery = traderId ? ownershipQuery.eq('id', traderId) : ownershipQuery.eq('seller_id', sellerId);
+      const { data: existingTrader } = await ownershipQuery.maybeSingle();
+      if (existingTrader && existingTrader.user_id && existingTrader.user_id !== verifiedCallerUid) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: 'Forbidden: cannot modify a trader belonging to another marketer',
+            code: '403',
+          }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     const rawUpdates = (body?.updates && typeof body.updates === 'object' ? body.updates : {}) as Record<string, any>;
@@ -134,8 +143,11 @@ Deno.serve(async (req: Request) => {
     // Check duplicate email against OTHER traders (excluding current trader)
     const candidateEmail = String(cleanUpdates.email || '').trim().toLowerCase();
     if (candidateEmail) {
-      let dupQuery = admin.from('traders').select('id, email, seller_id');
+      let dupQuery = admin.from('traders').select('id, email, seller_id, user_id');
       dupQuery = traderId ? dupQuery.neq('id', traderId) : dupQuery.neq('seller_id', sellerId);
+      if (verifiedCallerUid) {
+        dupQuery = dupQuery.eq('user_id', verifiedCallerUid);
+      }
       const { data: dupRows, error: dupErr } = await dupQuery;
 
       if (!dupErr && Array.isArray(dupRows)) {
@@ -159,6 +171,9 @@ Deno.serve(async (req: Request) => {
     const applyUpdate = async (payload: Record<string, any>) => {
       let query = admin.from('traders').update(payload);
       query = traderId ? query.eq('id', traderId) : query.eq('seller_id', sellerId);
+      if (verifiedCallerUid && verifiedCallerEmail !== FOUNDER_EMAIL) {
+        query = query.eq('user_id', verifiedCallerUid);
+      }
       return await query.select().maybeSingle();
     };
 
