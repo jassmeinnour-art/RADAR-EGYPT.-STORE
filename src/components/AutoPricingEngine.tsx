@@ -781,8 +781,16 @@ export const AutoPricingEngine: React.FC<AutoPricingEngineProps> = ({
                     <tr>
                       <td colSpan={10} className="p-12 text-center text-slate-400">
                         <Package className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-                        <span className="text-sm font-bold block">لا توجد منتجات مطابقة لخيارات الفرز الحالية</span>
-                        <span className="text-xs text-slate-500">جرب البحث بكلمات أخرى أو اختر فئة مختلفة.</span>
+                        <span className="text-sm font-bold block">
+                          {products.length === 0
+                            ? 'لا توجد منتجات حقيقية حالياً'
+                            : 'لا توجد منتجات مطابقة لخيارات الفرز الحالية'}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          {products.length === 0
+                            ? 'ارفع ملف أو اسحب من SP-API لعرض المنتجات الحقيقية.'
+                            : 'جرب البحث بكلمات أخرى أو اختر فئة مختلفة.'}
+                        </span>
                       </td>
                     </tr>
                   ) : (

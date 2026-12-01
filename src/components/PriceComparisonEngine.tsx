@@ -23,7 +23,8 @@ import {
   ExternalLink,
   Bell,
   Hash,
-  Plus
+  Plus,
+  Package
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -37,13 +38,20 @@ import {
   Tooltip,
   ReferenceLine
 } from 'recharts';
-import { INITIAL_AUTO_PRICING_PRODUCTS, AUTO_PRICING_PRODUCTS_STORAGE_KEY } from '../data/autoPricingEngineData';
+import {
+  AUTO_PRICING_PRODUCTS_STORAGE_KEY,
+  isLegacyMockAutoPricingProduct,
+} from '../data/autoPricingEngineData';
 import { AutoPricingProductItem } from '../types/autoPricing';
 import { RADAR_PULL_TO_REFRESH_EVENT } from './PullToRefresh';
 import { PRICE_HISTORY_MAP_KEY, ProductPriceHistoryRecord } from '../utils/smartPriceAlerts';
-import { Product, Trader, supabase } from '../lib/supabase';
+import { Product, Trader, multiTenantDb, supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { getActiveMarketerUid } from '../utils/sellerCentralExcelImporter';
+import {
+  getActiveMarketerUid,
+  mergeCompetitorPricesOntoProducts,
+} from '../utils/sellerCentralExcelImporter';
+import { navigate } from '../utils/navigation';
 import { CompetingStoresManagerModal } from './CompetingStoresManagerModal';
 import { D3PriceTrendChart } from './D3PriceTrendChart';
 import {
@@ -287,9 +295,9 @@ export function buildMonthlyPriceTrendSeries(
     }
   }
 
-  const baseMerchant = Math.max(1, Math.round(item.merchantPrice));
-  const baseCompetitor = Math.max(1, Math.round(item.competitorPrice));
-  const floorSafe = Math.max(1, Math.round(item.costPrice * 0.92));
+  const baseMerchant = item.merchantPrice > 0 ? Math.round(item.merchantPrice) : 0;
+  const baseCompetitor = item.competitorPrice > 0 ? Math.round(item.competitorPrice) : 0;
+  const floorSafe = item.costPrice > 0 ? Math.max(1, Math.round(item.costPrice * 0.92)) : Math.max(1, Math.round(baseMerchant * 0.85));
 
   const points: MonthlyPriceTrendPoint[] = [];
   for (let offset = totalDays - 1; offset >= 0; offset--) {
@@ -313,8 +321,8 @@ export function buildMonthlyPriceTrendSeries(
         fullDate,
         merchantPrice: baseMerchant,
         competitorPrice: baseCompetitor,
-        costPrice: Math.round(item.costPrice),
-        priceGap: baseMerchant - baseCompetitor,
+        costPrice: item.costPrice > 0 ? Math.round(item.costPrice) : 0,
+        priceGap: baseCompetitor > 0 ? baseMerchant - baseCompetitor : 0,
       });
       continue;
     }
@@ -326,12 +334,12 @@ export function buildMonthlyPriceTrendSeries(
     const compWave = Math.sin((offset + (seed % 13)) * 0.51 + 1.1) * 0.05 + driftFactor * 0.9;
 
     const realOverride = realByDate.get(dateKey);
-    const simulatedMerchant = Math.max(floorSafe, Math.round(baseMerchant * (1 + merchantDelta)));
+    const simulatedMerchant = baseMerchant > 0 ? Math.max(floorSafe, Math.round(baseMerchant * (1 + merchantDelta))) : 0;
     const merchantPrice = realOverride !== undefined ? Math.round(realOverride) : simulatedMerchant;
-    const competitorPrice = Math.max(
-      Math.round(floorSafe * 0.95),
-      Math.round(baseCompetitor * (1 + compWave))
-    );
+    const competitorPrice =
+      baseCompetitor > 0
+        ? Math.max(Math.round(floorSafe * 0.95), Math.round(baseCompetitor * (1 + compWave)))
+        : 0;
 
     points.push({
       dateKey,
@@ -339,8 +347,8 @@ export function buildMonthlyPriceTrendSeries(
       fullDate,
       merchantPrice,
       competitorPrice,
-      costPrice: Math.round(item.costPrice),
-      priceGap: merchantPrice - competitorPrice,
+      costPrice: item.costPrice > 0 ? Math.round(item.costPrice) : 0,
+      priceGap: competitorPrice > 0 ? merchantPrice - competitorPrice : 0,
     });
   }
 
@@ -464,14 +472,14 @@ interface ComparisonItem {
   sku: string;
   title: string;
   merchantPrice: number;
-  costPrice: number;
-  competitorPrice: number;
+  costPrice: number | null;
+  competitorPrice: number | null;
   competitorName: string;
   competitorPlatform: string;
-  priceGapAmount: number;
-  priceGapPercent: number;
-  status: 'higher' | 'lower' | 'optimal';
-  recommendedPrice: number;
+  priceGapAmount: number | null;
+  priceGapPercent: number | null;
+  status: 'higher' | 'lower' | 'optimal' | 'untracked';
+  recommendedPrice: number | null;
   recommendationReason: string;
 }
 
@@ -494,6 +502,7 @@ export default function PriceComparisonEngine({
       : AUTO_PRICING_PRODUCTS_STORAGE_KEY;
   const [products, setProducts] = useState<AutoPricingProductItem[]>([]);
   const [comparisonItems, setComparisonItems] = useState<ComparisonItem[]>([]);
+  const [hasLoadedRealProducts, setHasLoadedRealProducts] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | 'higher' | 'lower' | 'optimal'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isProcessingCsv, setIsProcessingCsv] = useState(false);
@@ -594,22 +603,107 @@ export default function PriceComparisonEngine({
   };
 
   useEffect(() => {
-    const loadComparisonData = () => {
+    let isMounted = true;
+
+    const loadComparisonData = async () => {
+      const realCsvItems: AutoPricingProductItem[] = [];
       try {
         const saved = localStorage.getItem(comparisonStorageKey);
         if (saved) {
           const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setProducts(parsed);
-            generateComparison(parsed);
-            return;
+          if (Array.isArray(parsed)) {
+            const cleaned = parsed.filter((item) => !isLegacyMockAutoPricingProduct(item));
+            if (cleaned.length !== parsed.length) {
+              if (cleaned.length > 0) {
+                localStorage.setItem(comparisonStorageKey, JSON.stringify(cleaned));
+              } else {
+                localStorage.removeItem(comparisonStorageKey);
+              }
+            }
+            realCsvItems.push(...cleaned);
           }
         }
       } catch (e) {
-        console.warn('Could not load stored auto pricing products:', e);
+        console.warn('Could not load stored comparison products:', e);
       }
-      setProducts(INITIAL_AUTO_PRICING_PRODUCTS);
-      generateComparison(INITIAL_AUTO_PRICING_PRODUCTS);
+
+      const dbItems: AutoPricingProductItem[] = [];
+      try {
+        let safeDbProducts: Product[] = [];
+        if (activeAccountKey && activeAccountKey !== 'anon') {
+          const userTraders = await multiTenantDb.getTradersByUser(activeAccountKey);
+          if (Array.isArray(userTraders) && userTraders.length > 0) {
+            const perTrader = await Promise.all(
+              userTraders.map((t) => multiTenantDb.getProductsByTrader(t.id))
+            );
+            safeDbProducts = perTrader.flat();
+          }
+        }
+        const enriched = safeDbProducts.length > 0
+          ? await mergeCompetitorPricesOntoProducts(safeDbProducts)
+          : [];
+
+        for (const p of enriched) {
+          if (!p || isLegacyMockAutoPricingProduct({ productId: p.id, sku: p.sku })) continue;
+          const merchantPrice = Number(p.price || 0);
+          const compPrice = Number(p.competitor_price || p.buybox_price || p.buy_box_price || 0);
+          if (merchantPrice <= 0 && compPrice <= 0) continue;
+
+          dbItems.push({
+            productId: String(p.id),
+            title: String(p.title || p.sku || p.asin || 'منتج'),
+            category: String(p.platform || 'أمازون/نون'),
+            sku: String(p.sku || p.asin || p.id),
+            imageUrl: p.image_url || p.image || '',
+            costPrice: 0,
+            currentPrice: merchantPrice > 0 ? merchantPrice : 0,
+            lowestCompetitorPrice: compPrice > 0 ? compPrice : 0,
+            lowestCompetitorName: p.competitor_name ? String(p.competitor_name) : '',
+            lowestCompetitorPlatform: String(p.platform || 'amazon_eg'),
+            competitorInStock: compPrice > 0,
+            assignedRuleId: null,
+            autoPricingEnabled: false,
+            customFloorPrice: 0,
+            customCeilingPrice: 0,
+            lastRepricedAt: p.updated_at || p.created_at || '',
+            lastRepriceStatus: 'optimal',
+            todayRepriceCount: 0,
+          });
+        }
+      } catch {
+        // Safe empty fallback when DB is unavailable
+      }
+
+      if (!isMounted) return;
+
+      const bySku = new Map<string, AutoPricingProductItem>();
+      for (const item of realCsvItems) {
+        const key = String(item.sku || item.productId).trim().toUpperCase();
+        if (key) bySku.set(key, item);
+      }
+      for (const item of dbItems) {
+        const key = String(item.sku || item.productId).trim().toUpperCase();
+        if (!key) continue;
+        const existing = bySku.get(key);
+        if (existing) {
+          bySku.set(key, {
+            ...existing,
+            lowestCompetitorPrice:
+              item.lowestCompetitorPrice > 0
+                ? item.lowestCompetitorPrice
+                : existing.lowestCompetitorPrice,
+            lowestCompetitorName:
+              item.lowestCompetitorName || existing.lowestCompetitorName,
+          });
+        } else {
+          bySku.set(key, item);
+        }
+      }
+
+      const merged = Array.from(bySku.values());
+      setProducts(merged);
+      generateComparison(merged);
+      setHasLoadedRealProducts(true);
     };
 
     const handleStoresUpdated = () => {
@@ -618,13 +712,15 @@ export default function PriceComparisonEngine({
         setCheaperAlerts(getAllCheaperCompetitorAlerts(prev));
         return prev;
       });
+      void loadComparisonData();
     };
 
-    loadComparisonData();
+    void loadComparisonData();
     void loadTradersAndCompetingStores(true);
     window.addEventListener(RADAR_PULL_TO_REFRESH_EVENT, loadComparisonData);
     window.addEventListener(RADAR_COMPETING_STORES_UPDATED_EVENT, handleStoresUpdated);
     return () => {
+      isMounted = false;
       window.removeEventListener(RADAR_PULL_TO_REFRESH_EVENT, loadComparisonData);
       window.removeEventListener(RADAR_COMPETING_STORES_UPDATED_EVENT, handleStoresUpdated);
     };
@@ -632,46 +728,72 @@ export default function PriceComparisonEngine({
   }, [comparisonStorageKey]);
 
   const generateComparison = (items: AutoPricingProductItem[]) => {
-    const comparisons: ComparisonItem[] = items.map((item) => {
-      const merchantPrice = item.currentPrice;
-      const competitorPrice = item.lowestCompetitorPrice || merchantPrice;
-      const priceGapAmount = merchantPrice - competitorPrice;
-      const priceGapPercent = competitorPrice > 0 ? Number(((priceGapAmount / competitorPrice) * 100).toFixed(1)) : 0;
+    const comparisons: ComparisonItem[] = items
+      .filter((item) => !isLegacyMockAutoPricingProduct(item))
+      .map((item) => {
+        const merchantPrice = Number(item.currentPrice || 0);
+        const hasCompetitor =
+          typeof item.lowestCompetitorPrice === 'number' && item.lowestCompetitorPrice > 0;
+        const competitorPrice = hasCompetitor ? item.lowestCompetitorPrice : null;
+        const costPrice =
+          typeof item.costPrice === 'number' && item.costPrice > 0 ? item.costPrice : null;
 
-      let status: 'higher' | 'lower' | 'optimal' = 'optimal';
-      let recommendedPrice = merchantPrice;
-      let recommendationReason = 'السعر الحالي مطابق ومنافس في السوق';
+        if (competitorPrice === null) {
+          return {
+            id: item.productId,
+            sku: item.sku,
+            title: item.title,
+            merchantPrice,
+            costPrice,
+            competitorPrice: null,
+            competitorName: '',
+            competitorPlatform: item.lowestCompetitorPlatform || '',
+            priceGapAmount: null,
+            priceGapPercent: null,
+            status: 'untracked' as const,
+            recommendedPrice: null,
+            recommendationReason: 'لم يتم سحب سعر منافس حقيقي لهذا المنتج بعد (SP-API أو ملف منافسين).',
+          };
+        }
 
-      if (priceGapAmount > 15) {
-        status = 'higher';
-        recommendedPrice = competitorPrice - 5;
-        recommendationReason = `سعرك أعلى من المنافس بـ ${priceGapAmount} ج.م (خطر فقدان المبيعات). يفضل تخفيض السعر إلى ${recommendedPrice} ج.م.`;
-      } else if (priceGapAmount < -20 && item.competitorInStock) {
-        status = 'lower';
-        recommendedPrice = competitorPrice - 2;
-        recommendationReason = `سعرك أقل من المنافس. فرصة لرفع السعر قليلاً لزيادة هامش الربح وصافي الأرباح.`;
-      } else {
-        status = 'optimal';
-        recommendedPrice = merchantPrice;
-        recommendationReason = 'سعر مثالي يحقق صدارة اليد العليا (Buy Box) وهامش ربح آمن.';
-      }
+        const priceGapAmount = merchantPrice - competitorPrice;
+        const priceGapPercent =
+          competitorPrice > 0 ? Number(((priceGapAmount / competitorPrice) * 100).toFixed(1)) : 0;
 
-      return {
-        id: item.productId,
-        sku: item.sku,
-        title: item.title,
-        merchantPrice,
-        costPrice: item.costPrice,
-        competitorPrice,
-        competitorName: item.lowestCompetitorName || 'منافس رئيسي في السوق',
-        competitorPlatform: item.lowestCompetitorPlatform || 'أمازون/نون',
-        priceGapAmount,
-        priceGapPercent,
-        status,
-        recommendedPrice,
-        recommendationReason
-      };
-    });
+        let status: 'higher' | 'lower' | 'optimal' = 'optimal';
+        let recommendedPrice = merchantPrice;
+        let recommendationReason = 'السعر الحالي مطابق ومنافس في السوق';
+
+        if (priceGapAmount > 15) {
+          status = 'higher';
+          recommendedPrice = Math.max(1, competitorPrice - 5);
+          recommendationReason = `سعرك أعلى من المنافس بـ ${priceGapAmount} ج.م. يفضل مراجعة السعر نحو ${recommendedPrice} ج.م.`;
+        } else if (priceGapAmount < -20 && item.competitorInStock) {
+          status = 'lower';
+          recommendedPrice = Math.max(1, competitorPrice - 2);
+          recommendationReason = `سعرك أقل من المنافس. فرصة لرفع السعر قليلاً لزيادة هامش الربح.`;
+        } else {
+          status = 'optimal';
+          recommendedPrice = merchantPrice;
+          recommendationReason = 'سعر تنافسي مناسب مقارنة بالمنافس.';
+        }
+
+        return {
+          id: item.productId,
+          sku: item.sku,
+          title: item.title,
+          merchantPrice,
+          costPrice,
+          competitorPrice,
+          competitorName: item.lowestCompetitorName || 'منافس مرصود',
+          competitorPlatform: item.lowestCompetitorPlatform || '',
+          priceGapAmount,
+          priceGapPercent,
+          status,
+          recommendedPrice,
+          recommendationReason,
+        };
+      });
 
     setComparisonItems(comparisons);
     setSelectedSku((prev) => {
@@ -698,7 +820,7 @@ export default function PriceComparisonEngine({
         const text = event.target?.result as string;
         const lines = text.split('\n').filter(l => l.trim().length > 0);
         if (lines.length < 2) {
-          alert('ملف CSV فارغ أو لا يحتوي على صفوف بيانات صحيحة.');
+          onShowToast?.('⚠️ ملف CSV فارغ أو لا يحتوي على صفوف بيانات صحيحة.');
           setIsProcessingCsv(false);
           return;
         }
@@ -708,28 +830,33 @@ export default function PriceComparisonEngine({
           const row = lines[i].split(',').map(cell => cell.trim().replace(/^["']|["']$/g, ''));
           if (row.length >= 3) {
             const sku = row[0] || `SKU-UPLOAD-${i}`;
-            const title = row[1] || `منتج مسجل مسبقاً رقم ${i}`;
-            const merchantPrice = parseFloat(row[2]) || 2500;
-            const costPrice = row[3] ? parseFloat(row[3]) : merchantPrice * 0.75;
-            
-            const baseComp = INITIAL_AUTO_PRICING_PRODUCTS[(i - 1) % INITIAL_AUTO_PRICING_PRODUCTS.length];
-            
+            const title = row[1] || `منتج رقم ${i}`;
+            const merchantPrice = parseFloat(row[2]);
+            if (Number.isNaN(merchantPrice) || merchantPrice <= 0) continue;
+
+            const parsedCost = row[3] ? parseFloat(row[3]) : NaN;
+            const costPrice = !Number.isNaN(parsedCost) && parsedCost > 0 ? parsedCost : 0;
+
+            const parsedCompPrice = row[4] ? parseFloat(row[4]) : NaN;
+            const competitorPrice = !Number.isNaN(parsedCompPrice) && parsedCompPrice > 0 ? parsedCompPrice : 0;
+            const competitorName = row[5] ? row[5].trim() : '';
+
             newParsedItems.push({
               productId: `upload_prd_${i}_${Date.now()}`,
               sku,
               title,
-              category: 'منتجات عامة مستوردة',
-              imageUrl: baseComp.imageUrl,
+              category: 'ملف CSV مستورد',
+              imageUrl: '',
               costPrice,
               currentPrice: merchantPrice,
-              lowestCompetitorPrice: baseComp.lowestCompetitorPrice + (Math.floor(Math.random() * 60) - 30),
-              lowestCompetitorName: baseComp.lowestCompetitorName,
-              lowestCompetitorPlatform: baseComp.lowestCompetitorPlatform,
-              competitorInStock: true,
-              assignedRuleId: 'rule-buybox-sniper',
-              autoPricingEnabled: true,
-              customFloorPrice: costPrice * 1.1,
-              customCeilingPrice: merchantPrice * 1.3,
+              lowestCompetitorPrice: competitorPrice,
+              lowestCompetitorName: competitorName,
+              lowestCompetitorPlatform: competitorPrice > 0 ? 'ملف CSV' : '',
+              competitorInStock: competitorPrice > 0,
+              assignedRuleId: null,
+              autoPricingEnabled: false,
+              customFloorPrice: costPrice > 0 ? Math.round(costPrice * 1.1) : 0,
+              customCeilingPrice: Math.round(merchantPrice * 1.3),
               lastRepricedAt: new Date().toISOString(),
               lastRepriceStatus: 'optimal',
               todayRepriceCount: 0
@@ -738,13 +865,21 @@ export default function PriceComparisonEngine({
         }
 
         if (newParsedItems.length > 0) {
+          try {
+            localStorage.setItem(comparisonStorageKey, JSON.stringify(newParsedItems));
+          } catch {
+            // safe fallback
+          }
           setProducts(newParsedItems);
           generateComparison(newParsedItems);
-          if (onShowToast) onShowToast(`تم استيراد ومقارنة ${newParsedItems.length} منتج بنجاح من ملف CSV!`);
+          setHasLoadedRealProducts(true);
+          if (onShowToast) onShowToast(`تم استيراد ${newParsedItems.length} منتج حقيقي من ملف CSV بنجاح.`);
+        } else {
+          onShowToast?.('⚠️ لم يتم العثور على صفوف أسعار صالحة في الملف.');
         }
       } catch (err) {
         console.error('CSV Parsing Error:', err);
-        alert('حدث خطأ أثناء قراءة ملف CSV. تأكد من صحة التنسيق.');
+        onShowToast?.('حدث خطأ أثناء قراءة ملف CSV. تأكد من صحة التنسيق.');
       } finally {
         setIsProcessingCsv(false);
       }
@@ -753,7 +888,7 @@ export default function PriceComparisonEngine({
   };
 
   const downloadCsvTemplate = () => {
-    const csvContent = "sku,title,merchant_price,cost_price\nFURN-CHR-001,كرسي مكتب هيدروليك أسود,3450,2650\nANK-Q30-BLK,سماعة أنكر ساوند كور,2890,2200\nDSK-HYD-120,مكتب عمل هيدروليك 120سم,2650,1450\nPHL-AIR-41L,قلاية فيليبس هوائية 4.1 لتر,4690,3800";
+    const csvContent = "sku,title,merchant_price,cost_price,competitor_price,competitor_name\n";
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -762,12 +897,18 @@ export default function PriceComparisonEngine({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    if (onShowToast) onShowToast('تم تحميل نموذج ملف CSV بنجاح.');
+    if (onShowToast) onShowToast('تم تحميل نموذج ملف CSV الفارغ بنجاح.');
   };
 
   const applyRecommended = (sku: string, recPrice: number) => {
-    setProducts(products.map(p => p.sku === sku ? { ...p, currentPrice: recPrice, lastRepricedAt: new Date().toISOString() } : p));
-    setComparisonItems(comparisonItems.map(c => c.sku === sku ? { ...c, merchantPrice: recPrice, priceGapAmount: recPrice - c.competitorPrice, status: 'optimal' } : c));
+    const updatedProducts = products.map(p => p.sku === sku ? { ...p, currentPrice: recPrice, lastRepricedAt: new Date().toISOString() } : p);
+    setProducts(updatedProducts);
+    setComparisonItems(comparisonItems.map(c => c.sku === sku ? {
+      ...c,
+      merchantPrice: recPrice,
+      priceGapAmount: c.competitorPrice !== null ? recPrice - c.competitorPrice : null,
+      status: c.competitorPrice !== null ? 'optimal' : c.status
+    } : c));
     if (onApplyPrice) onApplyPrice(sku, recPrice);
     if (onShowToast) onShowToast(`تم تطبيق السعر المقترح بنجاح للمنتج SKU: ${sku}`);
   };
@@ -788,18 +929,39 @@ export default function PriceComparisonEngine({
   const selectedComparisonItem =
     comparisonItems.find((i) => i.sku === selectedSku) || comparisonItems[0] || null;
 
-  const monthlyTrendSeries = selectedComparisonItem
-    ? buildMonthlyPriceTrendSeries(selectedComparisonItem, trendRangeDays)
+  const selectedComparisonChartInput = selectedComparisonItem
+    ? {
+        id: selectedComparisonItem.id,
+        sku: selectedComparisonItem.sku,
+        merchantPrice: selectedComparisonItem.merchantPrice,
+        competitorPrice: selectedComparisonItem.competitorPrice ?? 0,
+        costPrice: selectedComparisonItem.costPrice ?? 0,
+      }
+    : null;
+
+  const hasSelectedCompetitor = Boolean(
+    selectedComparisonItem?.competitorPrice && selectedComparisonItem.competitorPrice > 0
+  );
+  const hasSelectedCost = Boolean(
+    selectedComparisonItem?.costPrice && selectedComparisonItem.costPrice > 0
+  );
+
+  const monthlyTrendSeries = selectedComparisonChartInput
+    ? buildMonthlyPriceTrendSeries(selectedComparisonChartInput, trendRangeDays)
     : [];
 
-  const historical30DaySeries = selectedComparisonItem
+  const historical30DaySeries = selectedComparisonChartInput
     ? trendRangeDays === 30
       ? monthlyTrendSeries
-      : buildMonthlyPriceTrendSeries(selectedComparisonItem, 30)
+      : buildMonthlyPriceTrendSeries(selectedComparisonChartInput, 30)
     : [];
 
   const projectionResult = selectedComparisonItem
-    ? buildPriceTrendProjection(monthlyTrendSeries, projectionDays, selectedComparisonItem.costPrice)
+    ? buildPriceTrendProjection(
+        monthlyTrendSeries,
+        projectionDays,
+        selectedComparisonItem.costPrice ?? 0
+      )
     : null;
 
   const chartData: PriceTrendChartPoint[] = showProjection && projectionResult
@@ -822,15 +984,16 @@ export default function PriceComparisonEngine({
 
   const trendStats = (() => {
     if (monthlyTrendSeries.length === 0) {
-      return { maxMerchant: 0, minMerchant: 0, avgCompetitor: 0, changePercent: 0 };
+      return { maxMerchant: 0, minMerchant: 0, avgCompetitor: null as number | null, changePercent: 0 };
     }
     const merchantPrices = monthlyTrendSeries.map((p) => p.merchantPrice);
-    const compPrices = monthlyTrendSeries.map((p) => p.competitorPrice);
+    const compPrices = monthlyTrendSeries.map((p) => p.competitorPrice).filter((v) => v > 0);
     const maxMerchant = Math.max(...merchantPrices);
     const minMerchant = Math.min(...merchantPrices);
-    const avgCompetitor = Math.round(
-      compPrices.reduce((sum, val) => sum + val, 0) / compPrices.length
-    );
+    const avgCompetitor =
+      compPrices.length > 0
+        ? Math.round(compPrices.reduce((sum, val) => sum + val, 0) / compPrices.length)
+        : null;
     const firstPrice = monthlyTrendSeries[0].merchantPrice;
     const lastPrice = monthlyTrendSeries[monthlyTrendSeries.length - 1].merchantPrice;
     const changePercent =
@@ -847,9 +1010,16 @@ export default function PriceComparisonEngine({
     });
   };
 
-  const directComparisonItems = comparisonItems.filter((item) =>
-    directCompareSkus.includes(item.sku)
-  );
+  const directComparisonItems = comparisonItems
+    .filter((item) => directCompareSkus.includes(item.sku))
+    .map((item) => ({
+      id: item.id,
+      sku: item.sku,
+      title: item.title,
+      merchantPrice: item.merchantPrice,
+      competitorPrice: item.competitorPrice ?? 0,
+      costPrice: item.costPrice ?? 0,
+    }));
 
   const directComparisonResult =
     directComparisonItems.length >= 2
@@ -956,6 +1126,7 @@ export default function PriceComparisonEngine({
       )}
 
       {/* Competing Stores Per Trader Cards */}
+      {(comparisonItems.length > 0 || tradersList.some((t) => getTraderCompetingStores(t.id).length > 0)) && (
       <div
         className="p-5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-4"
         role="region"
@@ -1130,7 +1301,43 @@ export default function PriceComparisonEngine({
           </div>
         )}
       </div>
+      )}
 
+      {comparisonItems.length === 0 ? (
+        <div
+          data-testid="competitors-empty-state"
+          className="py-16 px-6 rounded-2xl bg-slate-950/70 border border-dashed border-slate-700 text-center space-y-4"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400">
+            <Package className="w-7 h-7" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h3 className="text-lg font-black text-white">لا توجد منتجات حقيقية حالياً</h3>
+            <p className="text-sm text-slate-400">ارفع ملف أو اسحب من SP-API</p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <label
+              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl font-black text-xs shadow-md transition inline-flex items-center gap-2 cursor-pointer"
+              aria-label="رفع ملف منتجات CSV"
+            >
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              <span>رفع ملف منتجات CSV</span>
+              <input type="file" accept=".csv" onChange={handleFileUpload} className="hidden" aria-hidden="true" />
+            </label>
+            <button
+              type="button"
+              onClick={() => navigate('/products')}
+              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-xl font-bold text-xs transition inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4 text-sky-400" aria-hidden="true" />
+              <span>سحب من SP-API</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" role="region" aria-label="مؤشرات إحصاءات الفجوات السعرية">
         <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 shadow-lg flex items-center justify-between" tabIndex={0} role="group" aria-label="إجمالي المنتجات المقارنة:">
@@ -1204,7 +1411,7 @@ export default function PriceComparisonEngine({
                 <span aria-hidden="true">·</span>
                 <span className="font-mono text-amber-400">SKU: {selectedComparisonItem.sku}</span>
                 <span aria-hidden="true">·</span>
-                <span>المنافس: {selectedComparisonItem.competitorName}</span>
+                <span>المنافس: {selectedComparisonItem.competitorName || 'لم يُرصد منافس بعد'}</span>
               </p>
             ) : (
               <p className="text-xs text-slate-400">اختر منتجاً لعرض سجل حركته السعرية</p>
@@ -1521,7 +1728,7 @@ export default function PriceComparisonEngine({
                 <div className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
                   <span className="text-[11px] text-slate-400 block">متوسط أرخص منافس</span>
                   <strong className="text-sm font-mono tabular-nums text-emerald-400 font-black">
-                    {trendStats.avgCompetitor.toLocaleString()} {currency}
+                    {trendStats.avgCompetitor !== null ? `${trendStats.avgCompetitor.toLocaleString()} ${currency}` : '—'}
                   </strong>
                 </div>
                 <div className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800">
@@ -1553,30 +1760,34 @@ export default function PriceComparisonEngine({
                 >
                   سعرك
                 </button>
-                <button
-                  type="button"
-                  aria-pressed={showCompetitorSeries}
-                  onClick={() => setShowCompetitorSeries((v) => !v)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                    showCompetitorSeries
-                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                      : 'bg-slate-900 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  أرخص منافس
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={showCostReference}
-                  onClick={() => setShowCostReference((v) => !v)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                    showCostReference
-                      ? 'bg-sky-500/15 border-sky-500/50 text-sky-300'
-                      : 'bg-slate-900 border-slate-800 text-slate-400'
-                  }`}
-                >
-                  حد التكلفة ({selectedComparisonItem.costPrice.toLocaleString()})
-                </button>
+                {hasSelectedCompetitor && (
+                  <button
+                    type="button"
+                    aria-pressed={showCompetitorSeries}
+                    onClick={() => setShowCompetitorSeries((v) => !v)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                      showCompetitorSeries
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    أرخص منافس
+                  </button>
+                )}
+                {hasSelectedCost && selectedComparisonItem.costPrice !== null && (
+                  <button
+                    type="button"
+                    aria-pressed={showCostReference}
+                    onClick={() => setShowCostReference((v) => !v)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                      showCostReference
+                        ? 'bg-sky-500/15 border-sky-500/50 text-sky-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    حد التكلفة ({selectedComparisonItem.costPrice.toLocaleString()})
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-pressed={showProjection}
@@ -1629,12 +1840,14 @@ export default function PriceComparisonEngine({
                     </span>
                   </div>
 
-                  <div className="text-slate-400">
-                    توقع أرخص منافس:{' '}
-                    <span className="font-mono text-emerald-300 font-bold">
-                      {projectionResult.projectedEndCompetitorPrice.toLocaleString()} {currency}
-                    </span>
-                  </div>
+                  {hasSelectedCompetitor && (
+                    <div className="text-slate-400">
+                      توقع أرخص منافس:{' '}
+                      <span className="font-mono text-emerald-300 font-bold">
+                        {projectionResult.projectedEndCompetitorPrice.toLocaleString()} {currency}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 shrink-0" role="group" aria-label="أفق التوقع المستقبلي">
@@ -1712,7 +1925,7 @@ export default function PriceComparisonEngine({
                               </span>
                             </div>
                           )}
-                          {showCompetitorSeries && displayCompetitor !== null && (
+                          {showCompetitorSeries && hasSelectedCompetitor && displayCompetitor !== null && displayCompetitor > 0 && (
                             <div className="flex items-center justify-between gap-4">
                               <span className="text-emerald-300">
                                 {pt.isProjected ? 'أرخص منافس متوقع:' : 'أرخص منافس:'}
@@ -1722,16 +1935,18 @@ export default function PriceComparisonEngine({
                               </span>
                             </div>
                           )}
-                          <div className="flex items-center justify-between gap-4 pt-1 border-t border-slate-800/80">
-                            <span className="text-slate-400">الفجوة السعرية:</span>
-                            <span
-                              className={`font-mono tabular-nums font-bold ${
-                                pt.priceGap > 0 ? 'text-red-400' : pt.priceGap < 0 ? 'text-sky-400' : 'text-slate-300'
-                              }`}
-                            >
-                              {pt.priceGap > 0 ? `+${pt.priceGap}` : pt.priceGap} {currency}
-                            </span>
-                          </div>
+                          {hasSelectedCompetitor && (
+                            <div className="flex items-center justify-between gap-4 pt-1 border-t border-slate-800/80">
+                              <span className="text-slate-400">الفجوة السعرية:</span>
+                              <span
+                                className={`font-mono tabular-nums font-bold ${
+                                  pt.priceGap > 0 ? 'text-red-400' : pt.priceGap < 0 ? 'text-sky-400' : 'text-slate-300'
+                                }`}
+                              >
+                                {pt.priceGap > 0 ? `+${pt.priceGap}` : pt.priceGap} {currency}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       );
                     }}
@@ -1749,7 +1964,7 @@ export default function PriceComparisonEngine({
                       }}
                     />
                   )}
-                  {showCostReference && (
+                  {showCostReference && hasSelectedCost && selectedComparisonItem.costPrice !== null && (
                     <ReferenceLine
                       y={selectedComparisonItem.costPrice}
                       stroke="#38bdf8"
@@ -1774,7 +1989,7 @@ export default function PriceComparisonEngine({
                       activeDot={{ r: 5, fill: '#fbbf24', stroke: '#0f172a', strokeWidth: 2 }}
                     />
                   )}
-                  {showCompetitorSeries && (
+                  {showCompetitorSeries && hasSelectedCompetitor && (
                     <Line
                       type="monotone"
                       dataKey="competitorPrice"
@@ -1799,7 +2014,7 @@ export default function PriceComparisonEngine({
                       activeDot={{ r: 5, fill: '#c084fc', stroke: '#0f172a', strokeWidth: 2 }}
                     />
                   )}
-                  {showProjection && showCompetitorSeries && (
+                  {showProjection && showCompetitorSeries && hasSelectedCompetitor && (
                     <Line
                       type="monotone"
                       dataKey="projectedCompetitorPrice"
@@ -1830,9 +2045,9 @@ export default function PriceComparisonEngine({
           data={historical30DaySeries}
           productTitle={selectedComparisonItem.title}
           sku={selectedComparisonItem.sku}
-          costPrice={selectedComparisonItem.costPrice}
+          costPrice={selectedComparisonItem.costPrice ?? 0}
           currency={currency}
-          competitorName={selectedComparisonItem.competitorName}
+          competitorName={selectedComparisonItem.competitorName || 'لم يُرصد منافس بعد'}
         />
       )}
 
@@ -1917,7 +2132,7 @@ export default function PriceComparisonEngine({
               </tr>
             ) : (
               filteredItems.map((item) => {
-                const statusBadge = 
+                const statusBadge =
                   item.status === 'higher' ? (
                     <span className="px-2.5 py-1 bg-red-500/10 border border-red-500/30 text-red-400 rounded-lg font-bold text-[11px] flex items-center gap-1 w-fit" role="status">
                       <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" /> أعلى من السوق
@@ -1926,9 +2141,13 @@ export default function PriceComparisonEngine({
                     <span className="px-2.5 py-1 bg-sky-500/10 border border-sky-500/30 text-sky-400 rounded-lg font-bold text-[11px] flex items-center gap-1 w-fit" role="status">
                       <TrendingDown className="w-3.5 h-3.5" aria-hidden="true" /> أقل من السوق
                     </span>
-                  ) : (
+                  ) : item.status === 'optimal' ? (
                     <span className="px-2.5 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-lg font-bold text-[11px] flex items-center gap-1 w-fit" role="status">
                       <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> تنافسي مثالي
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-1 bg-slate-800 border border-slate-700 text-slate-300 rounded-lg font-bold text-[11px] flex items-center gap-1 w-fit" role="status">
+                      <Tag className="w-3.5 h-3.5" aria-hidden="true" /> بانتظار بيانات المنافس
                     </span>
                   );
 
@@ -1961,13 +2180,23 @@ export default function PriceComparisonEngine({
                       {item.merchantPrice.toLocaleString()} {currency}
                     </td>
                     <td className="p-3.5 font-mono" role="cell">
-                      <div className="font-bold text-emerald-400">{item.competitorPrice.toLocaleString()} {currency}</div>
-                      <div className="text-[10px] text-slate-400">{item.competitorName}</div>
+                      {item.competitorPrice !== null && item.competitorPrice > 0 ? (
+                        <>
+                          <div className="font-bold text-emerald-400">{item.competitorPrice.toLocaleString()} {currency}</div>
+                          <div className="text-[10px] text-slate-400">{item.competitorName}</div>
+                        </>
+                      ) : (
+                        <span className="text-slate-500 text-[11px]">لم يُرصد منافس بعد</span>
+                      )}
                     </td>
                     <td className="p-3.5 font-mono" role="cell">
-                      <span className={`font-bold ${item.priceGapAmount > 0 ? 'text-red-400' : item.priceGapAmount < 0 ? 'text-sky-400' : 'text-slate-300'}`}>
-                        {item.priceGapAmount > 0 ? `+${item.priceGapAmount}` : item.priceGapAmount} {currency} ({item.priceGapPercent}%)
-                      </span>
+                      {item.priceGapAmount !== null && item.priceGapPercent !== null ? (
+                        <span className={`font-bold ${item.priceGapAmount > 0 ? 'text-red-400' : item.priceGapAmount < 0 ? 'text-sky-400' : 'text-slate-300'}`}>
+                          {item.priceGapAmount > 0 ? `+${item.priceGapAmount}` : item.priceGapAmount} {currency} ({item.priceGapPercent}%)
+                        </span>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
                     </td>
                     <td className="p-3.5" role="cell">
                       {statusBadge}
@@ -1976,18 +2205,22 @@ export default function PriceComparisonEngine({
                       {item.recommendationReason}
                     </td>
                     <td className="p-3.5 text-center" role="cell">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedSku(item.sku);
-                          applyRecommended(item.sku, item.recommendedPrice);
-                        }}
-                        aria-label={`تطبيق السعر المقترح ${item.recommendedPrice} ${currency} للمنتج ${item.sku}`}
-                        className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-[11px] shadow transition flex items-center gap-1 mx-auto active:scale-95 focus:ring-2 focus:ring-slate-950 outline-none"
-                      >
-                        <Zap className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>تطبيق السعر ({item.recommendedPrice})</span>
-                      </button>
+                      {item.recommendedPrice !== null ? (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedSku(item.sku);
+                            applyRecommended(item.sku, item.recommendedPrice as number);
+                          }}
+                          aria-label={`تطبيق السعر المقترح ${item.recommendedPrice} ${currency} للمنتج ${item.sku}`}
+                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-[11px] shadow transition flex items-center gap-1 mx-auto active:scale-95 focus:ring-2 focus:ring-slate-950 outline-none"
+                        >
+                          <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>تطبيق السعر ({item.recommendedPrice})</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">بانتظار سعر المنافس</span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -1996,6 +2229,8 @@ export default function PriceComparisonEngine({
           </tbody>
         </table>
       </div>
+      </>
+      )}
 
       {selectedTraderForStores && (
         <CompetingStoresManagerModal
