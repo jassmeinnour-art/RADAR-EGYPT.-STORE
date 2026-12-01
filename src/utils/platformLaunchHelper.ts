@@ -508,18 +508,18 @@ const STORAGE_VODAFONE_WALLET_KEY = 'merchant_radar_admin_vodafone_cash_wallet_v
 export function getVodafoneCashAdminWallet(): string {
   try {
     const saved = localStorage.getItem(STORAGE_VODAFONE_WALLET_KEY);
-    if (saved && saved.trim().length >= 8) {
+    if (saved && saved.trim().length >= 8 && saved.trim() !== '01023456789') {
       return saved.trim();
     }
   } catch {}
-  return '01023456789';
+  return '01097751352';
 }
 
 /**
  * Updates the Admin-configured Vodafone Cash wallet number.
  */
 export function saveVodafoneCashAdminWallet(walletNumber: string): string {
-  const cleaned = walletNumber.trim() || '01023456789';
+  const cleaned = walletNumber.trim() || '01097751352';
   try {
     localStorage.setItem(STORAGE_VODAFONE_WALLET_KEY, cleaned);
     if (typeof window !== 'undefined') {

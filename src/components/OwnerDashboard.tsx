@@ -177,10 +177,23 @@ function OwnerDashboardHome({ onShowToast }: { onShowToast?: (msg: string) => vo
   );
 
   // Plan Prices State (Founder Editable)
-  const [planPrices, setPlanPrices] = useState({
-    monthly: 500,
-    quarterly: 1200,
-    yearly: 4000
+  const [planPrices, setPlanPrices] = useState(() => {
+    try {
+      const saved = localStorage.getItem('radar_founder_plan_prices');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          monthly: Number(parsed.monthly) || 500,
+          quarterly: Number(parsed.quarterly) || 1200,
+          yearly: Number(parsed.yearly) || 4000,
+        };
+      }
+    } catch {}
+    return {
+      monthly: 500,
+      quarterly: 1200,
+      yearly: 4000
+    };
   });
 
   // Receipts State
@@ -1051,6 +1064,10 @@ function OwnerDashboardHome({ onShowToast }: { onShowToast?: (msg: string) => vo
             <button
               type="button"
               onClick={() => {
+                try {
+                  localStorage.setItem('radar_founder_plan_prices', JSON.stringify(planPrices));
+                  window.dispatchEvent(new Event('radar_plan_prices_updated'));
+                } catch {}
                 const msg = 'تم حفظ وتحديث أسعار الباقات بنجاح وتطبيقها على جميع المستخدمين!';
                 setPlansSavedNotice(msg);
                 onShowToast?.(msg);
