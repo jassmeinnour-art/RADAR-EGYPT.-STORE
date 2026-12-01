@@ -584,7 +584,7 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
               dir="ltr"
               value={traderSellerId}
               onChange={(e) => setTraderSellerId(e.target.value)}
-              placeholder="A37JIM7LHQI6IM"
+              placeholder="مثال: SELLER_ID_XXXX"
               className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-amber-400"
             />
           </div>

@@ -2,13 +2,12 @@ import React, { ErrorInfo, ReactNode } from 'react';
 import {
   AlertTriangle,
   RefreshCw,
+  Home,
   BarChart3,
   Store,
   Package,
   Truck,
-  Layers,
-  Activity,
-  ShieldAlert
+  Activity
 } from 'lucide-react';
 
 export interface ErrorBoundaryProps {
@@ -83,6 +82,23 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     }
   };
 
+  private handleGoHome = (): void => {
+    this.setState((prev) => ({
+      hasError: false,
+      error: null,
+      errorInfo: null,
+      retryCount: prev.retryCount + 1,
+    }));
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState({}, '', '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      } catch {
+        window.location.href = '/';
+      }
+    }
+  };
+
   private getSectionIcon(sectionKey: string): React.ReactNode {
     const key = sectionKey.toLowerCase();
     if (key.includes('chart') || key.includes('analytics') || key.includes('sales') || key.includes('metric')) {
@@ -140,18 +156,28 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                   تعذر عرض {secTitle}
                 </p>
                 <p className="text-[10px] text-slate-400 truncate">
-                  يمكنك إعادة المحاولة لاحقاً
+                  يمكنك إعادة المحاولة أو العودة للرئيسية
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={this.handleReset}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer border border-slate-700"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>إعادة المحاولة</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={this.handleGoHome}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold shrink-0 transition-colors flex items-center gap-1 cursor-pointer border border-slate-700"
+              >
+                <Home className="w-3 h-3" />
+                <span>ارجع للرئيسية</span>
+              </button>
+              <button
+                type="button"
+                onClick={this.handleReset}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer border border-slate-700"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
           </div>
         );
       }
@@ -185,7 +211,15 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               </div>
             </div>
 
-            <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end">
+            <div className="flex items-center gap-2 self-stretch sm:self-auto justify-end flex-wrap">
+              <button
+                type="button"
+                onClick={this.handleGoHome}
+                className="px-4 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer flex-1 sm:flex-initial"
+              >
+                <Home className="w-3.5 h-3.5 text-amber-400" />
+                <span>ارجع للرئيسية</span>
+              </button>
               <button
                 type="button"
                 onClick={this.handleReset}

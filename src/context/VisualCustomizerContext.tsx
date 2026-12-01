@@ -98,7 +98,7 @@ export interface VisualSettings {
 export const DEFAULT_MANAGED_BUTTONS: ManagedButtonItem[] = [
   { id: 'btn_export_merchant', label: 'تصدير بيانات التجار 📥', visible: true, location: 'main_top', order: 1 },
   { id: 'btn_pin_favorite', label: 'المفضل مثبت 📌', visible: true, location: 'main_top', order: 2 },
-  { id: 'btn_select_merchant', label: 'محرر محمود سيد (Mahmoud Said Store)', visible: true, location: 'main_top', order: 3 },
+  { id: 'btn_select_merchant', label: 'اختيار التاجر النشط', visible: true, location: 'main_top', order: 3 },
   { id: 'btn_filter_background', label: 'تغيير الفلتر في الخلفية', visible: true, location: 'main_top', order: 4 },
   { id: 'btn_show_more', label: 'عرض المزيد (1 تاجر)', visible: true, location: 'main_top', order: 5 },
   { id: 'btn_filter_panel', label: 'لوحة تحكم المرشحات 🔍', visible: true, location: 'main_top', order: 6 },

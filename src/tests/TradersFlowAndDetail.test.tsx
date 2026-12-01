@@ -331,10 +331,16 @@ describe('Problem 5 — Clickable Trader Cards, /traders Page & /traders/{id} De
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toBeInTheDocument();
 
-    const nameInput = screen.getByPlaceholderText('مثال: محمود سعيد');
-    const emailInput = screen.getByPlaceholderText('mahmeudsaid4@gmail.com');
-    const sellerIdInput = screen.getByPlaceholderText('A37JIM7LHQI6IM');
-    const phoneInput = screen.getByPlaceholderText('+20 100 123 4567');
+    const nameInput = screen.getByPlaceholderText('مثال: اسم التاجر') as HTMLInputElement;
+    const emailInput = screen.getByPlaceholderText('مثال: trader@example.com') as HTMLInputElement;
+    const sellerIdInput = screen.getByPlaceholderText('مثال: SELLER_ID_XXXX') as HTMLInputElement;
+    const phoneInput = screen.getByPlaceholderText('مثال: 01000000000') as HTMLInputElement;
+
+    // Form must open completely empty with zero pre-filled demo data
+    expect(nameInput.value).toBe('');
+    expect(emailInput.value).toBe('');
+    expect(sellerIdInput.value).toBe('');
+    expect(phoneInput.value).toBe('');
 
     fireEvent.change(nameInput, { target: { value: 'محمود سعيد' } });
     fireEvent.change(emailInput, { target: { value: 'mahmeudsaid4@gmail.com' } });
@@ -353,6 +359,7 @@ describe('Problem 5 — Clickable Trader Cards, /traders Page & /traders/{id} De
     const sentPayload = insertedTradersPayloadsRef.current[0];
 
     const ALLOWED = new Set([
+      'user_id',
       'seller_name',
       'email',
       'phone',

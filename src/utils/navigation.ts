@@ -88,7 +88,16 @@ export function resolvePathToTab(rawPath: string): WorkspaceTab {
   if (normalized === '/settings/layout') return 'layout_settings';
   if (normalized === '/settings/dark-theme' || normalized === '/settings/dark-mode') return 'dark_palette_settings';
   if (normalized === '/subscriptions') return 'subscriptions';
-  if (normalized === '/founder' || normalized === '/admin') return 'founder_dashboard';
+  if (
+    normalized === '/founder' ||
+    normalized.startsWith('/founder/') ||
+    normalized === '/super-admin' ||
+    normalized.startsWith('/super-admin/') ||
+    normalized === '/superadmin' ||
+    normalized === '/admin'
+  ) {
+    return 'founder_dashboard';
+  }
   if (
     normalized === '/settings' ||
     normalized === '/account-settings' ||

@@ -8,8 +8,8 @@ export interface UserTrialResult {
  * تحديد مدة التجربة بناءً على دور المستخدم وتاريخ التسجيل
  */
 export const getUserTrialStatus = (user: { role?: string; createdAt?: Date | string | number | any }): UserTrialResult => {
-  // إذا كان المستخدم Super Admin تكون الصلاحية مفتوحة دائماً
-  if (user?.role === 'super_admin') {
+  // إذا كان المستخدم هو المؤسس (founder) تكون الصلاحية مفتوحة دائماً
+  if (user?.role === 'founder' || user?.role === 'super_admin') {
     return {
       isTrialActive: true,
       daysRemaining: 'غير محدود',

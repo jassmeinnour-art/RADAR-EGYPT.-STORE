@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Shield, 
   Users, 
@@ -22,6 +22,8 @@ import {
   ChevronRight,
   Filter,
   ArrowUpRight,
+  ArrowLeft,
+  BellRing,
   Edit3,
   Globe,
   Building2,
@@ -33,12 +35,19 @@ import {
 } from 'lucide-react';
 import { OpportunityRadar } from './OpportunityRadar';
 import { SalesTrendsWidget } from './SalesTrendsWidget';
-import { DndContext, closestCenter } from '@dnd-kit/core';
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, useSortable, rectSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { SmartPriceAlertsPanel } from './SmartPriceAlertsPanel';
 import { MaintenanceModeToggleCard } from './MaintenanceModeControl';
 import { exportFinancialReportToPDF } from '../utils/pdfExporter';
+import { navigate } from '../utils/navigation';
+import { supabase } from '../lib/supabase';
+import { FounderAlertsPage } from './founder/FounderAlertsPage';
+import { FounderOpportunitiesPage } from './founder/FounderOpportunitiesPage';
+import { FounderPaymentsPage } from './founder/FounderPaymentsPage';
+import { FounderReportsPage } from './founder/FounderReportsPage';
+import { FounderTrendsPage } from './founder/FounderTrendsPage';
 
 interface MerchantRecord {
   id: string;
@@ -71,20 +80,7 @@ interface PaymentReceiptRecord {
   submittedAt: string;
 }
 
-const DEFAULT_RECEIPTS: PaymentReceiptRecord[] = [
-  {
-    id: 'rcpt-001',
-    merchantName: 'محمود سعيد',
-    merchantEmail: 'mahmeudsaid4@gmail.com',
-    planName: 'خطة 12 شهراً (السنة كاملة + شهر مجاني)',
-    amountEGP: 4000,
-    walletNumberUsed: '01097751352',
-    transactionId: 'VF-99881234',
-    receiptImageUrl: 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=600&auto=format&fit=crop&q=80',
-    status: 'pending',
-    submittedAt: new Date().toISOString()
-  }
-];
+const DEFAULT_RECEIPTS: PaymentReceiptRecord[] = [];
 
 const DEFAULT_MERCHANTS: MerchantRecord[] = [
   {
@@ -102,22 +98,6 @@ const DEFAULT_MERCHANTS: MerchantRecord[] = [
     durationMonths: 12,
     joinedDate: '2026-01-01',
     featuresUnlocked: { spApiSync: true, competitorTracking: true, aiCompetitorDiscovery: true, exportExcelPdf: true, instantPriceAlerts: true }
-  },
-  {
-    id: 'm_mahmeud',
-    name: 'محمود سعيد (تاجر تجريبي)',
-    email: 'mahmeudsaid4@gmail.com',
-    role: 'merchant_trial',
-    plan: 'free_trial',
-    connectedPlatforms: ['أمازون مصر'],
-    monitoredProductsCount: 45,
-    paymentConfirmed: false,
-    status: 'pending_verification',
-    trialEndDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-    monthlyRevenue: 4000,
-    durationMonths: 12,
-    joinedDate: new Date().toISOString().split('T')[0],
-    featuresUnlocked: { spApiSync: false, competitorTracking: false, aiCompetitorDiscovery: false, exportExcelPdf: false, instantPriceAlerts: false }
   }
 ];
 
@@ -132,17 +112,69 @@ const SortableWidget = ({ id, children, onClick }: { id: string, children: React
   };
   
   return (
-    <div ref={setNodeRef} style={style} {...attributes} {...listeners} onClick={onClick}>
+    <div ref={setNodeRef} style={style} {...attributes} {...listeners} onClick={onClick} className="h-full">
       {children}
     </div>
   );
 };
 
-export default function OwnerDashboard() {
+export default function OwnerDashboard({
+  currentPath,
+  onShowToast,
+}: {
+  currentPath?: string;
+  onShowToast?: (msg: string) => void;
+} = {}) {
+  const [currentLocationPath, setCurrentLocationPath] = useState<string>(() => {
+    if (typeof window !== 'undefined') return window.location.pathname;
+    return currentPath || '/founder';
+  });
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (typeof window !== 'undefined') {
+        setCurrentLocationPath(window.location.pathname);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const activePath = (currentPath || currentLocationPath || '/founder').replace(/\/+$/, '') || '/founder';
+
+  if (activePath === '/founder/alerts') {
+    return <FounderAlertsPage />;
+  }
+  if (activePath === '/founder/opportunities') {
+    return <FounderOpportunitiesPage />;
+  }
+  if (activePath === '/founder/payments') {
+    return <FounderPaymentsPage />;
+  }
+  if (activePath === '/founder/reports') {
+    return <FounderReportsPage />;
+  }
+  if (activePath === '/founder/trends') {
+    return <FounderTrendsPage />;
+  }
+
+  return <OwnerDashboardHome onShowToast={onShowToast} />;
+}
+
+function OwnerDashboardHome({ onShowToast }: { onShowToast?: (msg: string) => void }) {
   const [activeTab, setActiveTab] = useState<'merchants' | 'receipts' | 'subscriptions' | 'plans' | 'reports'>('merchants');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingMerchant, setEditingMerchant] = useState<MerchantRecord | null>(null);
-  const [widgetOrder, setWidgetOrder] = useState(['radar', 'merchants', 'subscriptions', 'reports', 'sales']);
+  const [widgetOrder, setWidgetOrder] = useState(['alerts', 'radar', 'merchants', 'subscriptions', 'reports', 'sales']);
+  const [alertsCount, setAlertsCount] = useState(0);
+  const [tradersCount, setTradersCount] = useState(0);
+  const [plansSavedNotice, setPlansSavedNotice] = useState<string | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: { distance: 8 },
+    })
+  );
 
   // Plan Prices State (Founder Editable)
   const [planPrices, setPlanPrices] = useState({
@@ -189,6 +221,68 @@ export default function OwnerDashboard() {
       localStorage.setItem('radar_founder_receipts', JSON.stringify(receipts));
     } catch {}
   }, [receipts]);
+
+  useEffect(() => {
+    let active = true;
+    const loadSupabaseOverview = async () => {
+      try {
+        const [trdRes, prodRes, compRes, rcptRes] = await Promise.all([
+          supabase.from('traders').select('id'),
+          supabase.from('products').select('id, price, current_price, sku'),
+          supabase.from('competitor_prices').select('id, product_id, price, competitor_price, sku'),
+          supabase.from('payment_receipts').select('*').order('created_at', { ascending: false }),
+        ]);
+
+        if (!active) return;
+
+        if (Array.isArray(trdRes.data)) {
+          setTradersCount(trdRes.data.length);
+        }
+
+        const prods = Array.isArray(prodRes.data) ? prodRes.data : [];
+        const comps = Array.isArray(compRes.data) ? compRes.data : [];
+        let detected = 0;
+        prods.forEach((p: any) => {
+          const myPrice = Number(p.price || p.current_price || 0);
+          if (myPrice <= 0) return;
+          comps.forEach((c: any) => {
+            const matches =
+              String(c.product_id) === String(p.id) ||
+              (c.sku && p.sku && String(c.sku).trim() === String(p.sku).trim());
+            const compPrice = Number(c.price || c.competitor_price || 0);
+            if (matches && compPrice > 0 && compPrice < myPrice) detected++;
+          });
+        });
+        setAlertsCount(detected);
+
+        if (!rcptRes.error && Array.isArray(rcptRes.data) && rcptRes.data.length > 0) {
+          const mapped: PaymentReceiptRecord[] = rcptRes.data.map((row: any) => ({
+            id: String(row.id),
+            merchantName: row.merchant_name || row.marketer_name || row.merchant_email || 'مسوق',
+            merchantEmail: row.merchant_email || row.marketer_email || '',
+            planName: row.plan_name || 'باقة اشتراك',
+            amountEGP: Number(row.amount_egp || row.amount || 0),
+            walletNumberUsed: row.wallet_number || '01097751352',
+            transactionId: row.transaction_id || row.reference_number || '—',
+            receiptImageUrl: row.receipt_image_url || row.receipt_url || '',
+            status: row.status === 'approved' || row.status === 'rejected' ? row.status : 'pending',
+            rejectionReason: row.rejection_reason || undefined,
+            submittedAt: row.submitted_at || row.created_at || new Date().toISOString(),
+          }));
+          setReceipts((prev) => {
+            const seen = new Set(mapped.map((m) => m.id));
+            return [...mapped, ...prev.filter((p) => !seen.has(p.id))];
+          });
+        }
+      } catch {
+        // safe fallback
+      }
+    };
+    loadSupabaseOverview();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const togglePlatformSelection = (platform: string) => {
     if (selectedPlatforms.includes(platform)) {
@@ -325,7 +419,7 @@ export default function OwnerDashboard() {
 
   const handleDragEnd = (event: any) => {
     const { active, over } = event;
-    if (active.id !== over.id) {
+    if (over && active.id !== over.id) {
       setWidgetOrder((items) => {
         const oldIndex = items.indexOf(active.id);
         const newIndex = items.indexOf(over.id);
@@ -336,100 +430,144 @@ export default function OwnerDashboard() {
 
   const renderWidget = (id: string) => {
     switch (id) {
+      case 'alerts':
+        return (
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => navigate('/founder/alerts')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/founder/alerts');
+              }
+            }}
+            className="p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full bg-slate-900/80 border border-slate-800 hover:border-amber-500/50 hover:bg-slate-900 flex flex-col justify-between"
+          >
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="p-3 rounded-xl bg-rose-500/15 text-rose-400">
+                  <BellRing className="w-7 h-7" />
+                </div>
+                <ArrowLeft className="w-4 h-4 text-rose-400" />
+              </div>
+              <h2 className="text-xl font-bold mb-1 text-white">نظام تنبيهات الأسعار الذكي (المؤسس)</h2>
+              <p className="text-slate-400 text-xs leading-relaxed">
+                رصد فوري لتغيرات أسعار المنافسين وانخفاضات Buy Box المسجلة في Supabase.
+              </p>
+            </div>
+            <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-rose-400 flex justify-between">
+              <span>التنبيهات النشطة:</span>
+              <span>{alertsCount} تنبيه</span>
+            </div>
+          </div>
+        );
       case 'radar':
-        return <OpportunityRadar />;
+        return <OpportunityRadar onClick={() => navigate('/founder/opportunities')} />;
       case 'merchants':
         return (
-          <button
-            onClick={() => setActiveTab('merchants')}
-            className={`p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full ${
-              activeTab === 'merchants' 
-                ? 'bg-amber-500/10 border-2 border-amber-500 shadow-lg shadow-amber-500/10 ring-1 ring-amber-500/30' 
-                : 'bg-slate-900/80 border border-slate-800 hover:border-amber-500/40 hover:bg-slate-900'
-            }`}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => navigate('/traders')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/traders');
+              }
+            }}
+            className="p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full bg-slate-900/80 border border-slate-800 hover:border-amber-500/50 hover:bg-slate-900 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between mb-4">
-              <div className={`p-3 rounded-xl ${activeTab === 'merchants' ? 'bg-amber-500 text-slate-950' : 'bg-sky-500/10 text-sky-400'}`}>
-                <Users className="w-7 h-7" />
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="p-3 rounded-xl bg-sky-500/10 text-sky-400">
+                  <Users className="w-7 h-7" />
+                </div>
+                <ArrowLeft className="w-4 h-4 text-sky-400" />
               </div>
-              {activeTab === 'merchants' && (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[10px]">نشط الآن</span>
-              )}
+              <h2 className="text-xl font-bold mb-1 text-white">إدارة المسوقين والتجار</h2>
+              <p className="text-slate-400 text-xs leading-relaxed">
+                عرض صفحة التجار والمسوقين وإدارة حساباتهم وصلاحيات الميزات.
+              </p>
             </div>
-            <h2 className="text-xl font-bold mb-1 text-white">إدارة المسوقين والتجار</h2>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              إدارة حسابات المسوقين وصلاحيات الميزات والتحكم المنفصل لكل مستخدم.
-            </p>
             <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-amber-400 flex justify-between">
-              <span>إجمالي المسوقين:</span>
-              <span>{merchants.length} مسوق</span>
+              <span>المسوقين / التجار:</span>
+              <span>{merchants.length} مسوق • {tradersCount} تاجر</span>
             </div>
-          </button>
+          </div>
         );
       case 'subscriptions':
         return (
-          <button
-            onClick={() => setActiveTab('receipts')}
-            className={`p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full ${
-              activeTab === 'receipts' 
-                ? 'bg-amber-500/10 border-2 border-amber-500 shadow-lg shadow-amber-500/10 ring-1 ring-amber-500/30' 
-                : 'bg-slate-900/80 border border-slate-800 hover:border-amber-500/40 hover:bg-slate-900'
-            }`}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => navigate('/founder/payments')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/founder/payments');
+              }
+            }}
+            className="p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full bg-slate-900/80 border border-slate-800 hover:border-amber-500/50 hover:bg-slate-900 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between mb-4">
-              <div className={`p-3 rounded-xl ${activeTab === 'receipts' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500/10 text-emerald-400'}`}>
-                <CreditCard className="w-7 h-7" />
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-400">
+                  <CreditCard className="w-7 h-7" />
+                </div>
+                {pendingReceiptsCount > 0 ? (
+                  <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-black text-[10px] animate-pulse">
+                    {pendingReceiptsCount} إيصالات قيد المراجعة ⏳
+                  </span>
+                ) : (
+                  <ArrowLeft className="w-4 h-4 text-emerald-400" />
+                )}
               </div>
-              {pendingReceiptsCount > 0 && (
-                <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-black text-[10px] animate-pulse">
-                  {pendingReceiptsCount} إيصالات قيد المراجعة ⏳
-                </span>
-              )}
+              <h2 className="text-xl font-bold mb-1 text-white">إيصالات فودافون كاش 01097751352</h2>
+              <p className="text-slate-400 text-xs leading-relaxed">
+                مراجعة وقبول أو رفض إيصالات الدفع اليدوية وتفعيل الاشتراكات تلقائياً.
+              </p>
             </div>
-            <h2 className="text-xl font-bold mb-1 text-white">إيصالات فودافون كاش 01097751352</h2>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              مراجعة وقبول أو رفض إيصالات الدفع اليدوية وتفعيل الاشتراكات تلقائياً.
-            </p>
             <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-emerald-400 flex justify-between">
               <span>الإيصالات المعلقة:</span>
               <span>{pendingReceiptsCount} إيصال بانتظار الاعتماد</span>
             </div>
-          </button>
+          </div>
         );
       case 'reports':
         return (
-          <button
-            onClick={() => setActiveTab('reports')}
-            className={`p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full ${
-              activeTab === 'reports' 
-                ? 'bg-amber-500/10 border-2 border-amber-500 shadow-lg shadow-amber-500/10 ring-1 ring-amber-500/30' 
-                : 'bg-slate-900/80 border border-slate-800 hover:border-amber-500/40 hover:bg-slate-900'
-            }`}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => navigate('/founder/reports')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                navigate('/founder/reports');
+              }
+            }}
+            className="p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full bg-slate-900/80 border border-slate-800 hover:border-amber-500/50 hover:bg-slate-900 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between mb-4">
-              <div className={`p-3 rounded-xl ${activeTab === 'reports' ? 'bg-amber-500 text-slate-950' : 'bg-amber-500/10 text-amber-400'}`}>
-                <FileText className="w-7 h-7" />
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="p-3 rounded-xl bg-amber-500/10 text-amber-400">
+                  <FileText className="w-7 h-7" />
+                </div>
+                <ArrowLeft className="w-4 h-4 text-amber-400" />
               </div>
-              {activeTab === 'reports' && (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[10px]">نشط الآن</span>
-              )}
+              <h2 className="text-xl font-bold mb-1 text-white">التقارير المالية والوكالة</h2>
+              <p className="text-slate-400 text-xs leading-relaxed">
+                تحليل إيرادات الاشتراكات الشهرية MRR وأسعار الباقات والفواتير.
+              </p>
             </div>
-            <h2 className="text-xl font-bold mb-1 text-white">التقارير المالية والوكالة</h2>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              تحليل إيرادات الاشتراكات الشهرية MRR وأسعار الباقات.
-            </p>
             <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-amber-400 flex justify-between">
               <span>إجمالي الإيرادات (MRR):</span>
               <span>{totalMRR.toLocaleString()} ج.م</span>
             </div>
-          </button>
-        );
-      case 'sales':
-        return (
-          <div className="w-full h-full cursor-default">
-            <SalesTrendsWidget />
           </div>
         );
+      case 'sales':
+        return <SalesTrendsWidget onClick={() => navigate('/founder/trends')} />;
       default:
         return null;
     }
@@ -529,8 +667,8 @@ export default function OwnerDashboard() {
         <SmartPriceAlertsPanel />
       </div>
 
-      {/* 3 Main Owner Interactive Cards (Sortable) */}
-      <DndContext collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+      {/* 6 Main Founder Interactive Cards (Sortable + Clickable) */}
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={widgetOrder} strategy={rectSortingStrategy}>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
             {widgetOrder.map((id) => (
@@ -906,9 +1044,17 @@ export default function OwnerDashboard() {
 
           </div>
 
-          <div className="pt-4 flex justify-end">
+          <div className="pt-4 flex items-center justify-end gap-3">
+            {plansSavedNotice && (
+              <span className="text-xs font-bold text-emerald-400">{plansSavedNotice}</span>
+            )}
             <button
-              onClick={() => alert('تم حفظ وتحديث أسعار الباقات بنجاح وتطبيقها على جميع المستخدمين!')}
+              type="button"
+              onClick={() => {
+                const msg = 'تم حفظ وتحديث أسعار الباقات بنجاح وتطبيقها على جميع المستخدمين!';
+                setPlansSavedNotice(msg);
+                onShowToast?.(msg);
+              }}
               className="px-6 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl shadow-lg cursor-pointer transition"
             >
               حفظ الأسعار الجديدة في النظام ✅
@@ -933,23 +1079,27 @@ export default function OwnerDashboard() {
               <button
                 type="button"
                 onClick={() => {
-                  const avgRevenuePerUser = activePaidCount > 0 ? Math.round(totalMRR / activePaidCount) : 0;
+                  const totalSubscribedAndTrial = activePaidCount + activeTrialCount;
+                  const conversionPct =
+                    totalSubscribedAndTrial > 0
+                      ? Math.round((activePaidCount / totalSubscribedAndTrial) * 100)
+                      : 0;
                   exportFinancialReportToPDF({
                     title: 'التقرير المالي والتحليلات التنفيذية',
                     periodLabel: 'الشهر الحالي (MRR)',
                     currency: 'ج.م',
                     totalRevenue: totalMRR,
                     totalNetProfit: Math.round(totalMRR * 0.85),
-                    avgMarginPercent: 85,
+                    avgMarginPercent: totalMRR > 0 ? 85 : 0,
                     totalOrders: activePaidCount,
                     rows: [
                       {
                         dateStr: new Date().toISOString().slice(0, 10),
                         revenueEGP: totalMRR,
                         netProfitEGP: Math.round(totalMRR * 0.85),
-                        profitMarginPercent: 85,
+                        profitMarginPercent: totalMRR > 0 ? 85 : 0,
                         ordersCount: activePaidCount,
-                        buyBoxWinRatePercent: avgRevenuePerUser > 0 ? 94 : 0,
+                        buyBoxWinRatePercent: conversionPct,
                       },
                     ],
                   });
@@ -974,7 +1124,9 @@ export default function OwnerDashboard() {
             <div className="p-6 bg-slate-950 rounded-2xl border border-amber-500/30 space-y-2">
               <span className="text-slate-400 text-xs font-bold block">إجمالي الإيرادات المتوقعة هذا الشهر (MRR)</span>
               <div className="text-3xl font-black text-amber-400 font-mono">{totalMRR.toLocaleString()} ج.م</div>
-              <p className="text-[11px] text-emerald-400 font-bold">+18.5% مقارنة بالشهر السابق</p>
+              <p className="text-[11px] text-slate-400 font-bold">
+                {activePaidCount > 0 ? `من إجمالي ${activePaidCount} اشتراك مدفوع نشط` : 'لا توجد اشتراكات مدفوعة نشطة حالياً'}
+              </p>
             </div>
 
             <div className="p-6 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
@@ -986,9 +1138,15 @@ export default function OwnerDashboard() {
             </div>
 
             <div className="p-6 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
-              <span className="text-slate-400 text-xs font-bold block">نسبة الحفاظ على المشتركين (Retention Rate)</span>
-              <div className="text-3xl font-black text-emerald-400 font-mono">94.2%</div>
-              <p className="text-[11px] text-emerald-400 font-bold">معدل التجديد التلقائي مرتفع جداً</p>
+              <span className="text-slate-400 text-xs font-bold block">نسبة الاشتراك المدفوع إلى التجريبي</span>
+              <div className="text-3xl font-black text-emerald-400 font-mono">
+                {activePaidCount + activeTrialCount > 0
+                  ? `${Math.round((activePaidCount / (activePaidCount + activeTrialCount)) * 100)}%`
+                  : '0%'}
+              </div>
+              <p className="text-[11px] text-slate-400 font-bold">
+                {activePaidCount} مدفوع / {activeTrialCount} تجريبي
+              </p>
             </div>
           </div>
         </div>

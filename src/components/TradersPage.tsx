@@ -736,6 +736,28 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
   const [formDestinationUrl, setFormDestinationUrl] = useState<string>('');
   const [formStoreUrl, setFormStoreUrl] = useState<string>('');
 
+  const openAddTraderModal = () => {
+    setFormName('');
+    setFormEmail('');
+    setFormPhone('');
+    setFormPlatform('amazon');
+    setFormSellerId('');
+    setFormDestinationUrl('');
+    setFormStoreUrl('');
+    setIsAddModalOpen(true);
+  };
+
+  const closeAddTraderModal = () => {
+    setIsAddModalOpen(false);
+    setFormName('');
+    setFormEmail('');
+    setFormPhone('');
+    setFormPlatform('amazon');
+    setFormSellerId('');
+    setFormDestinationUrl('');
+    setFormStoreUrl('');
+  };
+
   const handleOpenTraderDetail = (trader: Trader) => {
     if (onSelectTrader) {
       onSelectTrader(trader.id);
@@ -894,8 +916,9 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
       const cleanStore = formStoreUrl.trim();
 
       // Clean and whitelist trader payload strictly
-      // Allowed columns only: seller_name - email - phone - seller_id - platform - destination_url - store_url - refresh_token
-      // Never send: gmail, name, seller, trader_name, id, created_at, updated_at, user_id
+      // Allowed columns: seller_name - email - phone - seller_id - platform - destination_url - store_url - refresh_token - user_id
+      // Never send: gmail, name, seller, trader_name, id, created_at, updated_at
+      const effectiveUserId = user?.uid || profile?.uid || undefined;
       const newTraderPayload = cleanTraderPayloadForInsert({
         seller_name: formName.trim(),
         email: cleanEmail,
@@ -904,6 +927,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
         seller_id: formSellerId.trim(),
         destination_url: cleanDest,
         store_url: cleanStore,
+        user_id: effectiveUserId,
       });
 
       const { data, error } = await supabase
@@ -923,14 +947,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
         setTraders((prev) => [insertedTrader, ...prev.filter((t) => t.id !== insertedTrader.id)]);
       }
       onShowToast?.('✅ تم حفظ سجل التاجر بنجاح');
-      setIsAddModalOpen(false);
-      setFormName('');
-      setFormEmail('');
-      setFormPhone('');
-      setFormPlatform('amazon');
-      setFormSellerId('');
-      setFormDestinationUrl('');
-      setFormStoreUrl('');
+      closeAddTraderModal();
       fetchTraders(1, true);
     } catch (err: any) {
       onShowToast?.(`❌ فشل الحفظ: ${err.message || 'حدث خطأ غير متوقع'}`);
@@ -986,7 +1003,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
         <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-lg w-full p-6 text-right shadow-2xl max-h-[90vh] overflow-y-auto">
           <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-800">
             <h3 id="add-trader-modal-title" className="text-base font-black text-white">إضافة سجل تاجر جديد</h3>
-            <button type="button" onClick={() => setIsAddModalOpen(false)} aria-label="إغلاق نافذة إضافة التاجر" className="text-slate-400 hover:text-white cursor-pointer">
+            <button type="button" onClick={closeAddTraderModal} aria-label="إغلاق نافذة إضافة التاجر" className="text-slate-400 hover:text-white cursor-pointer">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -998,7 +1015,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
                 required
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
-                placeholder="مثال: محمود سعيد"
+                placeholder="مثال: اسم التاجر"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-amber-500"
               />
             </div>
@@ -1010,7 +1027,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
                 dir="ltr"
                 value={formEmail}
                 onChange={(e) => setFormEmail(e.target.value)}
-                placeholder="mahmeudsaid4@gmail.com"
+                placeholder="مثال: trader@example.com"
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 text-left"
               />
             </div>
@@ -1023,7 +1040,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
                   dir="ltr"
                   value={formSellerId}
                   onChange={(e) => setFormSellerId(e.target.value)}
-                  placeholder="A37JIM7LHQI6IM"
+                  placeholder="مثال: SELLER_ID_XXXX"
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white font-mono placeholder-slate-600 focus:outline-none focus:border-amber-500 text-left"
                 />
               </div>
@@ -1034,7 +1051,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
                   dir="ltr"
                   value={formPhone}
                   onChange={(e) => setFormPhone(e.target.value)}
-                  placeholder="+20 100 123 4567"
+                  placeholder="مثال: 01000000000"
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 text-left"
                 />
               </div>
@@ -1062,7 +1079,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
                 dir="ltr"
                 value={formDestinationUrl}
                 onChange={(e) => setFormDestinationUrl(e.target.value)}
-                placeholder="https://www.amazon.eg/s?me=A37JIM7LHQI6IM"
+                placeholder="مثال: https://www.amazon.eg/s?me=..."
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 text-left"
               />
             </div>
@@ -1073,7 +1090,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
                 dir="ltr"
                 value={formStoreUrl}
                 onChange={(e) => setFormStoreUrl(e.target.value)}
-                placeholder="https://www.amazon.eg/sp?seller=A37JIM7LHQI6IM"
+                placeholder="مثال: https://www.amazon.eg/sp?seller=..."
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 text-left"
               />
             </div>
@@ -1087,7 +1104,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
               </button>
               <button
                 type="button"
-                onClick={() => setIsAddModalOpen(false)}
+                onClick={closeAddTraderModal}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer"
               >
                 إلغاء
@@ -1122,7 +1139,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
               message={`خطأ Supabase: ${detailedErrorText}`}
               description="راجع رسالة الخطأ الظاهرة أعلاه وتفاصيل Console ثم أعد المحاولة."
               actionLabel="إضافة تاجر"
-              onActionClick={() => setIsAddModalOpen(true)}
+              onActionClick={openAddTraderModal}
             />
           </>
         ) : (
@@ -1193,7 +1210,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
             <div className="pt-1 flex items-center justify-center">
               <button
                 type="button"
-                onClick={() => setIsAddModalOpen(true)}
+                onClick={openAddTraderModal}
                 className="min-h-[44px] px-7 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm inline-flex items-center justify-center gap-2 transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
               >
                 <UserPlus className="w-4 h-4" aria-hidden="true" />
@@ -1240,7 +1257,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
           </button>
           <button
             type="button"
-            onClick={() => setIsAddModalOpen(true)}
+            onClick={openAddTraderModal}
             className="px-6 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-sm flex items-center gap-2 shadow-lg shadow-amber-500/20 transition-all active:scale-95 cursor-pointer flex-1 md:flex-initial justify-center"
           >
             <Plus className="w-5 h-5" />
