@@ -172,6 +172,10 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
   const [hovered, setHovered] = useState<HoveredPointState | null>(null);
 
   const series30 = useMemo(() => data.slice(-30), [data]);
+  const hasCompetitorSeries = useMemo(
+    () => series30.some((pt) => typeof pt.competitorPrice === 'number' && pt.competitorPrice > 0),
+    [series30]
+  );
   const analytics = useMemo(
     () => analyze30DayPricingPatterns(series30, currency),
     [series30, currency]
@@ -240,7 +244,9 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
     const yValues: number[] = [];
     series30.forEach((pt, idx) => {
       yValues.push(pt.merchantPrice);
-      if (showCompetitor) yValues.push(pt.competitorPrice);
+      if (showCompetitor && hasCompetitorSeries && pt.competitorPrice > 0) {
+        yValues.push(pt.competitorPrice);
+      }
       if (showMovingAvg && analytics.movingAvgSeries[idx]) {
         yValues.push(analytics.movingAvgSeries[idx].ma7);
       }
@@ -327,9 +333,10 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
       .attr('d', merchantArea);
 
     // Competitor line
-    if (showCompetitor) {
+    if (showCompetitor && hasCompetitorSeries) {
       const competitorLine = d3
         .line<MonthlyPriceTrendPoint>()
+        .defined((d) => d.competitorPrice > 0)
         .x((_, i) => xScale(parsedDates[i]))
         .y((d) => yScale(d.competitorPrice))
         .curve(d3.curveMonotoneX);
@@ -517,7 +524,7 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
         focusGroup.style('display', null);
         focusLine.attr('x1', cx).attr('x2', cx);
         focusMerchantDot.attr('cx', cx).attr('cy', cy);
-        if (showCompetitor) {
+        if (showCompetitor && hasCompetitorSeries && pt.competitorPrice > 0) {
           focusCompDot.style('display', null).attr('cx', cx).attr('cy', yScale(pt.competitorPrice));
         } else {
           focusCompDot.style('display', 'none');
@@ -534,7 +541,7 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
         focusGroup.style('display', 'none');
         setHovered(null);
       });
-  }, [series30, chartWidth, costPrice, showMovingAvg, showCompetitor, showSpreadBand, analytics]);
+  }, [series30, chartWidth, costPrice, showMovingAvg, showCompetitor, showSpreadBand, analytics, hasCompetitorSeries]);
 
   return (
     <div
@@ -584,18 +591,20 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
           >
             متوسط متحرك 7 أيام
           </button>
-          <button
-            type="button"
-            aria-pressed={showCompetitor}
-            onClick={() => setShowCompetitor((v) => !v)}
-            className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-              showCompetitor
-                ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400'
-            }`}
-          >
-            مسار المنافس
-          </button>
+          {hasCompetitorSeries && (
+            <button
+              type="button"
+              aria-pressed={showCompetitor}
+              onClick={() => setShowCompetitor((v) => !v)}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                showCompetitor
+                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                  : 'bg-slate-900 border-slate-800 text-slate-400'
+              }`}
+            >
+              مسار المنافس
+            </button>
+          )}
           <button
             type="button"
             aria-pressed={showSpreadBand}
@@ -691,7 +700,7 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
                 </span>
               </div>
             )}
-            {showCompetitor && (
+            {showCompetitor && hasCompetitorSeries && hovered.point.competitorPrice > 0 && (
               <div className="flex items-center justify-between gap-4">
                 <span className="text-emerald-300">{competitorName}:</span>
                 <span className="font-mono tabular-nums font-bold text-emerald-400">
@@ -717,10 +726,12 @@ export const D3PriceTrendChart: React.FC<D3PriceTrendChartProps> = ({
             <span className="w-3 h-0.5 border-t-2 border-dashed border-sky-400 inline-block" aria-hidden="true" />
             متوسط 7 أيام
           </span>
-          <span className="inline-flex items-center gap-1.5 text-emerald-300">
-            <span className="w-3 h-0.5 bg-emerald-400 inline-block" aria-hidden="true" />
-            المنافس
-          </span>
+          {hasCompetitorSeries && (
+            <span className="inline-flex items-center gap-1.5 text-emerald-300">
+              <span className="w-3 h-0.5 bg-emerald-400 inline-block" aria-hidden="true" />
+              المنافس
+            </span>
+          )}
         </div>
       </div>
     </div>

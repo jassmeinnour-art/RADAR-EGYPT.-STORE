@@ -89,88 +89,32 @@ export const DEFAULT_AUTO_PRICING_RULES: AutoPricingRule[] = [
   }
 ];
 
-export const INITIAL_AUTO_PRICING_PRODUCTS: AutoPricingProductItem[] = [
-  {
-    productId: 'prod-001',
-    title: 'سماعات بلوتوث اللاسلكية بياع برومكس - أسود',
-    category: 'إلكترونيات',
-    sku: 'EAR-PRO-01',
-    imageUrl: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=200&auto=format&fit=crop&q=80',
-    costPrice: 320,
-    currentPrice: 550,
-    lowestCompetitorPrice: 500,
-    lowestCompetitorName: 'متجر نون إيجيبت (Noon)',
-    lowestCompetitorPlatform: 'noon_eg',
-    competitorInStock: true,
-    assignedRuleId: 'rule-competitor-percent-change-plus-offset',
-    autoPricingEnabled: true,
-    customFloorPrice: 400,
-    customCeilingPrice: 900,
-    lastRepricedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-    lastRepriceStatus: 'optimal',
-    todayRepriceCount: 1
-  },
-  {
-    productId: 'prod-002',
-    title: 'شاحن سريع 65 واط تايب سي متعدد المنافذ',
-    category: 'إكسسوارات',
-    sku: 'CHG-65W-BLK',
-    imageUrl: 'https://images.unsplash.com/photo-1583863788434-e58a36330cf0?w=200&auto=format&fit=crop&q=80',
-    costPrice: 180,
-    currentPrice: 380,
-    lowestCompetitorPrice: 340,
-    lowestCompetitorName: 'سوق أمازون مصر (Amazon)',
-    lowestCompetitorPlatform: 'amazon_eg',
-    competitorInStock: true,
-    assignedRuleId: 'rule-competitor-percent-change-plus-offset',
-    autoPricingEnabled: true,
-    customFloorPrice: 240,
-    customCeilingPrice: 600,
-    lastRepricedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-    lastRepriceStatus: 'optimal',
-    todayRepriceCount: 2
-  },
-  {
-    productId: 'prod-003',
-    title: 'ساعة ذكية مقاومة للماء مع تتبع اللياقة',
-    category: 'ساعات وإلكترونيات',
-    sku: 'SWT-FIT-PRO',
-    imageUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=200&auto=format&fit=crop&q=80',
-    costPrice: 550,
-    currentPrice: 990,
-    lowestCompetitorPrice: 920,
-    lowestCompetitorName: 'جوميا مصر (Jumia)',
-    lowestCompetitorPlatform: 'jumia_eg',
-    competitorInStock: true,
-    assignedRuleId: 'rule-buybox-undercut',
-    autoPricingEnabled: true,
-    customFloorPrice: 700,
-    customCeilingPrice: 1500,
-    lastRepricedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-    lastRepriceStatus: 'optimal',
-    todayRepriceCount: 0
-  },
-  {
-    productId: 'prod-004',
-    title: 'حقيبة ظهر مقاومة للماء مع منفذ شحن USB',
-    category: 'حقائب وموضة',
-    sku: 'BAG-USB-NVY',
-    imageUrl: 'https://images.unsplash.com/photo-1553062407-98eeb64c6a62?w=200&auto=format&fit=crop&q=80',
-    costPrice: 220,
-    currentPrice: 450,
-    lowestCompetitorPrice: 410,
-    lowestCompetitorName: 'متجر نون إيجيبت (Noon)',
-    lowestCompetitorPlatform: 'noon_eg',
-    competitorInStock: true,
-    assignedRuleId: 'rule-competitor-percent-change-plus-offset',
-    autoPricingEnabled: true,
-    customFloorPrice: 300,
-    customCeilingPrice: 800,
-    lastRepricedAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
-    lastRepriceStatus: 'optimal',
-    todayRepriceCount: 1
-  }
-];
+export const LEGACY_MOCK_AUTO_PRICING_SKUS = new Set([
+  'EAR-PRO-01',
+  'CHG-65W-BLK',
+  'CHE-83W-BLK',
+  'SWT-FIT-PRO',
+  'BAG-USB-NVY',
+]);
+
+export const LEGACY_MOCK_AUTO_PRICING_IDS = new Set([
+  'prod-001',
+  'prod-002',
+  'prod-003',
+  'prod-004',
+]);
+
+export function isLegacyMockAutoPricingProduct(item?: {
+  productId?: string | null;
+  sku?: string | null;
+} | null): boolean {
+  if (!item) return false;
+  const cleanSku = String(item.sku || '').trim().toUpperCase();
+  const cleanId = String(item.productId || '').trim().toLowerCase();
+  return LEGACY_MOCK_AUTO_PRICING_SKUS.has(cleanSku) || LEGACY_MOCK_AUTO_PRICING_IDS.has(cleanId);
+}
+
+export const INITIAL_AUTO_PRICING_PRODUCTS: AutoPricingProductItem[] = [];
 
 export function loadAutoPricingRules(): AutoPricingRule[] {
   try {
@@ -194,11 +138,21 @@ export function loadAutoPricingProducts(): AutoPricingProductItem[] {
     const raw = localStorage.getItem(AUTO_PRICING_PRODUCTS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) {
+        const realOnly = parsed.filter((item) => !isLegacyMockAutoPricingProduct(item));
+        if (realOnly.length !== parsed.length) {
+          if (realOnly.length > 0) {
+            localStorage.setItem(AUTO_PRICING_PRODUCTS_STORAGE_KEY, JSON.stringify(realOnly));
+          } else {
+            localStorage.removeItem(AUTO_PRICING_PRODUCTS_STORAGE_KEY);
+          }
+        }
+        return realOnly;
+      }
     }
-    return INITIAL_AUTO_PRICING_PRODUCTS;
+    return [];
   } catch {
-    return INITIAL_AUTO_PRICING_PRODUCTS;
+    return [];
   }
 }
 

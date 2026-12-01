@@ -161,6 +161,11 @@ const DEMO_SKUS = new Set([
   'LED-DESK-LAMP-03',
   'ANK-65W-EG-01',
   'CBL-TC-02',
+  'EAR-PRO-01',
+  'CHG-65W-BLK',
+  'CHE-83W-BLK',
+  'SWT-FIT-PRO',
+  'BAG-USB-NVY',
 ]);
 const PROTECTED_TABLES = new Set([
   'traders',
