@@ -17,6 +17,8 @@ import { MaintenanceModeBanner } from './components/MaintenanceModeControl';
 import { useMaintenanceMode, MAINTENANCE_MODE_BLOCK_MESSAGE } from './utils/maintenanceMode';
 import { multiTenantDb, type Trader } from './lib/supabase';
 import { DEFAULT_TRADER_ID } from './utils/sellerCentralExcelImporter';
+import { useSubscription } from './hooks/useSubscription';
+import { SubscriptionPlansModal } from './components/SubscriptionPlansModal';
 
 export type { WorkspaceTab };
 
@@ -415,6 +417,23 @@ export default function App() {
       layout_settings: <LayoutSettingsPage onShowToast={showToast} />,
       dark_palette_settings: <DarkPaletteSettingsPage onShowToast={showToast} />,
       account_settings: <AccountSettingsPage onShowToast={showToast} />,
+      subscriptions: (
+        <SubscriptionPlansModal
+          isOpen={true}
+          onClose={() => navigate('/')}
+          subscriptionState={useSubscription(null)}
+          userProfile={null}
+          onShowToast={showToast}
+          canDismiss={true}
+        />
+      ),
+      founder_dashboard: isOwner ? (
+        <OwnerDashboard />
+      ) : (
+        <div className="p-8 text-center" dir="rtl">
+          <h2 className="text-xl font-bold text-rose-400">عذراً، لوحة المؤسس مخصصة لمالكة النظام فقط (jassmeinnour@gmail.com)</h2>
+        </div>
+      ),
       amazon_callback: <AmazonCallbackPage onShowToast={showToast} />,
       help: (
         <HelpPage

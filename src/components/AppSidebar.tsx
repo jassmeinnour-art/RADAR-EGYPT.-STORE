@@ -31,6 +31,7 @@ import {
   GripVertical,
   RotateCcw,
   Palette,
+  Shield,
 } from 'lucide-react';
 import {
   DndContext,
@@ -696,8 +697,31 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
             if (typeof window !== 'undefined') window.history.pushState({}, '', '/settings/dark-theme');
           },
         },
+        {
+          id: 'subscriptions_tab',
+          label: 'الاشتراكات والباقات',
+          icon: <Crown className="w-4 h-4 text-amber-300" />,
+          preloadTab: 'subscriptions' as WorkspaceTab,
+          isActive: activeTab === 'subscriptions',
+          action: () => {
+            onSelectTab('subscriptions');
+            if (typeof window !== 'undefined') window.history.pushState({}, '', '/subscriptions');
+          },
+        },
         ...(isOwner
           ? [
+              {
+                id: 'founder_dashboard_tab',
+                label: 'لوحة المؤسس والمدفوعات',
+                icon: <Shield className="w-4 h-4 text-amber-400" />,
+                preloadTab: 'founder_dashboard' as WorkspaceTab,
+                isActive: activeTab === 'founder_dashboard',
+                badge: 'مؤسس',
+                action: () => {
+                  onSelectTab('founder_dashboard');
+                  if (typeof window !== 'undefined') window.history.pushState({}, '', '/founder');
+                },
+              },
               {
                 id: 'super_admin',
                 label: 'لوحة Super Admin',

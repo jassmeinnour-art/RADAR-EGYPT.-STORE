@@ -6,7 +6,7 @@ import { getUserTrialStatus, UserTrialResult } from '../utils/userTrial';
 export { getUserTrialStatus };
 export type { UserTrialResult };
 
-export type SubscriptionPlanId = 'trial_3_days' | 'plan_1_month' | 'plan_6_months' | 'plan_12_months' | 'admin_lifetime';
+export type SubscriptionPlanId = 'trial_3_days' | 'plan_1_month' | 'plan_3_months' | 'plan_6_months' | 'plan_12_months' | 'admin_lifetime';
 
 export type SubscriptionStatus = 'trialing' | 'active' | 'expired' | 'pending_verification' | 'admin_whitelist';
 
@@ -136,29 +136,29 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlanDetails[] = [
     id: 'plan_1_month',
     nameArabic: 'الباقة الشهرية (شهر واحد)',
     durationMonths: 1,
-    priceEGP: 350,
-    priceUSD: 25,
+    priceEGP: 500,
+    priceUSD: 35,
     descriptionArabic: 'باقة مرنة للتجار الراغبين في الاشتراك الشهري مع تفعيل كامل لسحب الطلبات ومعدِّل الأسعار التلقائي.',
     features: [
       'سحب غير محدود لطلبات أمازون مصر ونون وتوليد البوالص',
       'استيراد كتالوج المنتجات المستقل ومراقبة أسعار المنافسين',
-      'تفعيل معدِّل الأسعار التلقائي (Automated Repricer) وحماية الحد الأدنى',
+      'تفعيل معدِّل الأسعار التلقائي وحماية الحد الأدنى',
       'حاسبة التسعير وهوامش الربح والعمولات والضريبة',
       'تتبع حتى 200 منتج ومنافس نشط في وقت واحد',
       'دعم فني عبر واتساب وتحديثات مستمرة'
     ]
   },
   {
-    id: 'plan_6_months',
-    nameArabic: 'خطة 6 أشهر (نصف سنوية)',
-    durationMonths: 6,
-    priceEGP: 1500,
-    priceUSD: 100,
-    savingsArabic: 'وفر 600 ج.م مقارنة بالاشتراك الشهري!',
+    id: 'plan_3_months',
+    nameArabic: 'خطة 3 أشهر (ربع سنوية)',
+    durationMonths: 3,
+    priceEGP: 1200,
+    priceUSD: 80,
+    savingsArabic: 'وفّر 300 ج.م مقارنة بالتجديد الشهري!',
     descriptionArabic: 'مثالية للمتاجر الناشئة والمتوسطة الراغبة في مراقبة أسعار المنافسين في السوق المصري باستمرار.',
     features: [
       'رصد مباشر لأسعار المنافسين (أمازون، نون، جوميا)',
-      'معدِّل الأسعار التلقائي (Automated Repricer) وسجل التدقيق الكامل',
+      'معدِّل الأسعار التلقائي وسجل التدقيق الكامل',
       'تنبيهات فورية عند انخفاض أو رفع أسعار المنافسين',
       'تتبع حتى 500 منتج ومنافس نشط في وقت واحد',
       'تقارير أسبوعية تلقائية للمسوقين وفريق المبيعات',
@@ -167,17 +167,31 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlanDetails[] = [
     ]
   },
   {
+    id: 'plan_6_months',
+    nameArabic: 'خطة 6 أشهر (نصف سنوية)',
+    durationMonths: 6,
+    priceEGP: 2400,
+    priceUSD: 120,
+    savingsArabic: 'وفّر 600 ج.م!',
+    descriptionArabic: 'خطة نصف سنوية متكاملة للمتاجر الاحترافية.',
+    features: [
+      'جميع مزايا الباقة الشهرية والربع سنوية بالكامل',
+      'تتبع غير محدود للمنتجات والمنافسين',
+      'تقارير تحليلية متقدمة وتصدير بيانات'
+    ]
+  },
+  {
     id: 'plan_12_months',
-    nameArabic: 'خطة 12 شهراً (السنة كاملة)',
+    nameArabic: 'خطة 12 شهراً (السنة كاملة + شهر مجاني)',
     durationMonths: 12,
-    priceEGP: 2500,
-    priceUSD: 200,
+    priceEGP: 4000,
+    priceUSD: 160,
     badge: 'الأكثر توفيراً / Best Value ⭐',
     isPopular: true,
-    savingsArabic: 'وفر 1,700 ج.م مقارنة بالتجديد الشهري!',
+    savingsArabic: 'وفّر 2,000 ج.م - وشهر مجاني!',
     descriptionArabic: 'الخيار الأفضل للشركات والمتاجر الاحترافية لتحقيق أقصى ربحية واستقرار تسعيري مستمر.',
     features: [
-      'جميع مزايا الباقة الشهرية ونصف السنوية بالكامل',
+      'جميع مزايا الباقة الشهرية والربع سنوية بالكامل',
       'تتبع غير محدود للمنتجات والمنافسين بدون أي سقف',
       'ربط متعدد التجار والمنصات (Multi-Tenant SP-API & Noon)',
       'استوديو تصوير وتعديل صور المنتجات بالذكاء الاصطناعي',

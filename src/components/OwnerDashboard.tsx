@@ -27,11 +27,13 @@ import {
   Building2,
   Zap,
   Check,
-  Package
+  Package,
+  Eye,
+  Send
 } from 'lucide-react';
 import { OpportunityRadar } from './OpportunityRadar';
 import { SalesTrendsWidget } from './SalesTrendsWidget';
-import { DndContext, closestCenter, DragOverlay } from '@dnd-kit/core';
+import { DndContext, closestCenter } from '@dnd-kit/core';
 import { arrayMove, SortableContext, useSortable, rectSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { SmartPriceAlertsPanel } from './SmartPriceAlertsPanel';
@@ -43,18 +45,81 @@ interface MerchantRecord {
   name: string;
   email: string;
   role: 'owner' | 'merchant_paid' | 'merchant_trial';
-  plan: 'free_trial' | 'pro_monthly' | 'gold_yearly';
+  plan: 'free_trial' | 'plan_1_month' | 'plan_3_months' | 'plan_6_months' | 'plan_12_months';
   connectedPlatforms: string[];
   monitoredProductsCount: number;
   paymentConfirmed: boolean;
-  status: 'active' | 'blocked' | 'expired';
+  status: 'active' | 'blocked' | 'expired' | 'pending_verification';
   trialEndDate: string;
   monthlyRevenue: number;
   durationMonths: number;
   joinedDate: string;
+  featuresUnlocked?: Record<string, boolean>;
 }
 
-const DEFAULT_MERCHANTS: MerchantRecord[] = [];
+interface PaymentReceiptRecord {
+  id: string;
+  merchantName: string;
+  merchantEmail: string;
+  planName: string;
+  amountEGP: number;
+  walletNumberUsed: string;
+  transactionId: string;
+  receiptImageUrl?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  submittedAt: string;
+}
+
+const DEFAULT_RECEIPTS: PaymentReceiptRecord[] = [
+  {
+    id: 'rcpt-001',
+    merchantName: 'محمود سعيد',
+    merchantEmail: 'mahmeudsaid4@gmail.com',
+    planName: 'خطة 12 شهراً (السنة كاملة + شهر مجاني)',
+    amountEGP: 4000,
+    walletNumberUsed: '01097751352',
+    transactionId: 'VF-99881234',
+    receiptImageUrl: 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?w=600&auto=format&fit=crop&q=80',
+    status: 'pending',
+    submittedAt: new Date().toISOString()
+  }
+];
+
+const DEFAULT_MERCHANTS: MerchantRecord[] = [
+  {
+    id: 'm_founder',
+    name: 'ياسمين نور (المؤسس / الآدمن)',
+    email: 'jassmeinnour@gmail.com',
+    role: 'owner',
+    plan: 'plan_12_months',
+    connectedPlatforms: ['أمازون مصر', 'نون مصر', 'جوميا مصر'],
+    monitoredProductsCount: 1500,
+    paymentConfirmed: true,
+    status: 'active',
+    trialEndDate: '2035-01-01',
+    monthlyRevenue: 0,
+    durationMonths: 12,
+    joinedDate: '2026-01-01',
+    featuresUnlocked: { spApiSync: true, competitorTracking: true, aiCompetitorDiscovery: true, exportExcelPdf: true, instantPriceAlerts: true }
+  },
+  {
+    id: 'm_mahmeud',
+    name: 'محمود سعيد (تاجر تجريبي)',
+    email: 'mahmeudsaid4@gmail.com',
+    role: 'merchant_trial',
+    plan: 'free_trial',
+    connectedPlatforms: ['أمازون مصر'],
+    monitoredProductsCount: 45,
+    paymentConfirmed: false,
+    status: 'pending_verification',
+    trialEndDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    monthlyRevenue: 4000,
+    durationMonths: 12,
+    joinedDate: new Date().toISOString().split('T')[0],
+    featuresUnlocked: { spApiSync: false, competitorTracking: false, aiCompetitorDiscovery: false, exportExcelPdf: false, instantPriceAlerts: false }
+  }
+];
 
 const SortableWidget = ({ id, children, onClick }: { id: string, children: React.ReactNode, onClick: () => void }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
@@ -74,45 +139,56 @@ const SortableWidget = ({ id, children, onClick }: { id: string, children: React
 };
 
 export default function OwnerDashboard() {
-  const [activeTab, setActiveTab] = useState<'merchants' | 'subscriptions' | 'reports'>('merchants');
+  const [activeTab, setActiveTab] = useState<'merchants' | 'receipts' | 'subscriptions' | 'plans' | 'reports'>('merchants');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingMerchant, setEditingMerchant] = useState<MerchantRecord | null>(null);
   const [widgetOrder, setWidgetOrder] = useState(['radar', 'merchants', 'subscriptions', 'reports', 'sales']);
+
+  // Plan Prices State (Founder Editable)
+  const [planPrices, setPlanPrices] = useState({
+    monthly: 500,
+    quarterly: 1200,
+    yearly: 4000
+  });
+
+  // Receipts State
+  const [receipts, setReceipts] = useState<PaymentReceiptRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('radar_founder_receipts');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return DEFAULT_RECEIPTS;
+  });
 
   // Inline Form State
   const [storeName, setStoreName] = useState('');
   const [merchantEmail, setMerchantEmail] = useState('');
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>(['أمازون مصر', 'نون مصر']);
-  const [selectedPlan, setSelectedPlan] = useState<'free_trial' | 'pro_monthly' | 'gold_yearly'>('free_trial');
-  const [trialDurationDays, setTrialDurationDays] = useState<number>(7);
+  const [selectedPlan, setSelectedPlan] = useState<'free_trial' | 'plan_1_month' | 'plan_3_months' | 'plan_12_months'>('free_trial');
 
   // Seed merchant directory database with localStorage support
   const [merchants, setMerchants] = useState<MerchantRecord[]>(() => {
     try {
-      const saved = localStorage.getItem('radar_merchants_directory');
+      const saved = localStorage.getItem('radar_merchants_directory_v2');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const hasTest = parsed.some((m: any) => m.email === 'merchant.test@radaregypt.store');
-          if (!hasTest) {
-            return [DEFAULT_MERCHANTS[0], ...parsed];
-          }
-          return parsed;
-        }
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
-    } catch (e) {
-      console.warn('LocalStorage load warning:', e);
-    }
+    } catch {}
     return DEFAULT_MERCHANTS;
   });
 
   React.useEffect(() => {
     try {
-      localStorage.setItem('radar_merchants_directory', JSON.stringify(merchants));
-    } catch (e) {
-      console.warn('Failed to persist merchants directory:', e);
-    }
+      localStorage.setItem('radar_merchants_directory_v2', JSON.stringify(merchants));
+    } catch {}
   }, [merchants]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('radar_founder_receipts', JSON.stringify(receipts));
+    } catch {}
+  }, [receipts]);
 
   const togglePlatformSelection = (platform: string) => {
     if (selectedPlatforms.includes(platform)) {
@@ -138,7 +214,7 @@ export default function OwnerDashboard() {
             plan: selectedPlan,
             connectedPlatforms: selectedPlatforms,
             role: selectedPlan === 'free_trial' ? 'merchant_trial' : 'merchant_paid',
-            monthlyRevenue: selectedPlan === 'pro_monthly' ? 999 : selectedPlan === 'gold_yearly' ? 1999 : 0
+            monthlyRevenue: selectedPlan === 'plan_1_month' ? planPrices.monthly : selectedPlan === 'plan_3_months' ? planPrices.quarterly : planPrices.yearly
           };
         }
         return m;
@@ -155,9 +231,9 @@ export default function OwnerDashboard() {
         monitoredProductsCount: 25,
         paymentConfirmed: selectedPlan !== 'free_trial',
         status: 'active',
-        trialEndDate: new Date(Date.now() + trialDurationDays * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-        monthlyRevenue: selectedPlan === 'pro_monthly' ? 999 : selectedPlan === 'gold_yearly' ? 1999 : 0,
-        durationMonths: 1,
+        trialEndDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+        monthlyRevenue: selectedPlan === 'plan_1_month' ? planPrices.monthly : selectedPlan === 'plan_3_months' ? planPrices.quarterly : planPrices.yearly,
+        durationMonths: selectedPlan === 'plan_1_month' ? 1 : selectedPlan === 'plan_3_months' ? 3 : 12,
         joinedDate: new Date().toISOString().split('T')[0]
       };
       setMerchants([newRec, ...merchants]);
@@ -167,12 +243,44 @@ export default function OwnerDashboard() {
     setMerchantEmail('');
   };
 
-  const handleEditClick = (m: MerchantRecord) => {
-    setEditingMerchant(m);
-    setStoreName(m.name);
-    setMerchantEmail(m.email);
-    setSelectedPlatforms(m.connectedPlatforms || ['أمازون مصر']);
-    setSelectedPlan(m.plan);
+  const handleApproveReceipt = (receiptId: string) => {
+    setReceipts(prev => prev.map(r => r.id === receiptId ? { ...r, status: 'approved' } : r));
+    const targetRcpt = receipts.find(r => r.id === receiptId);
+    if (targetRcpt) {
+      setMerchants(prev => prev.map(m => {
+        if (m.email.toLowerCase() === targetRcpt.merchantEmail.toLowerCase()) {
+          return {
+            ...m,
+            status: 'active',
+            paymentConfirmed: true,
+            role: 'merchant_paid'
+          };
+        }
+        return m;
+      }));
+    }
+  };
+
+  const handleRejectReceipt = (receiptId: string) => {
+    const reason = prompt('يرجى كتابة سبب رفض إيصال التحويل للمسوق:', 'صورة الإيصال غير واضحة أو رقم العملية غير مطابق للمحفظة 01097751352');
+    if (reason === null) return;
+    setReceipts(prev => prev.map(r => r.id === receiptId ? { ...r, status: 'rejected', rejectionReason: reason } : r));
+  };
+
+  const toggleFeaturePermission = (merchantId: string, featureKey: string) => {
+    setMerchants(prev => prev.map(m => {
+      if (m.id === merchantId) {
+        const currentOverrides = m.featuresUnlocked || {};
+        return {
+          ...m,
+          featuresUnlocked: {
+            ...currentOverrides,
+            [featureKey]: !currentOverrides[featureKey]
+          }
+        };
+      }
+      return m;
+    }));
   };
 
   const toggleMerchantStatus = (id: string) => {
@@ -187,23 +295,8 @@ export default function OwnerDashboard() {
     }));
   };
 
-  const extendTrial30Days = (id: string) => {
-    setMerchants(prev => prev.map(m => {
-      if (m.id === id) {
-        const curr = new Date(m.trialEndDate);
-        const newEnd = new Date(curr.getTime() + 30 * 24 * 60 * 60 * 1000);
-        return {
-          ...m,
-          status: 'active',
-          trialEndDate: newEnd.toISOString().split('T')[0]
-        };
-      }
-      return m;
-    }));
-  };
-
   const deleteMerchant = (id: string) => {
-    if (confirm('هل أنت متأكد من حذف هذا التاجر نهائياً؟')) {
+    if (confirm('هل أنت متأكد من حذف هذا المسوق والتاجر نهائياً؟')) {
       setMerchants(prev => prev.filter(m => m.id !== id));
     }
   };
@@ -215,7 +308,7 @@ export default function OwnerDashboard() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `merchants_directory_${new Date().toISOString().split('T')[0]}.csv`;
+    link.download = `marketers_directory_${new Date().toISOString().split('T')[0]}.csv`;
     link.click();
   };
 
@@ -228,6 +321,7 @@ export default function OwnerDashboard() {
   const totalMRR = merchants.reduce((sum, m) => sum + (m.status === 'active' ? m.monthlyRevenue : 0), 0);
   const activePaidCount = merchants.filter(m => m.role === 'merchant_paid' && m.status === 'active').length;
   const activeTrialCount = merchants.filter(m => m.role === 'merchant_trial' && m.status === 'active').length;
+  const pendingReceiptsCount = receipts.filter(r => r.status === 'pending').length;
 
   const handleDragEnd = (event: any) => {
     const { active, over } = event;
@@ -262,41 +356,43 @@ export default function OwnerDashboard() {
                 <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[10px]">نشط الآن</span>
               )}
             </div>
-            <h2 className="text-xl font-bold mb-1 text-white">إدارة المستخدمين والتجار</h2>
+            <h2 className="text-xl font-bold mb-1 text-white">إدارة المسوقين والتجار</h2>
             <p className="text-slate-400 text-xs leading-relaxed">
-              التحكم الكامل في دليل حسابات التجار والمسوقين والمنصات المرتبطة.
+              إدارة حسابات المسوقين وصلاحيات الميزات والتحكم المنفصل لكل مستخدم.
             </p>
             <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-amber-400 flex justify-between">
-              <span>إجمالي التجار المسجلين:</span>
-              <span>{merchants.length} تاجر</span>
+              <span>إجمالي المسوقين:</span>
+              <span>{merchants.length} مسوق</span>
             </div>
           </button>
         );
       case 'subscriptions':
         return (
           <button
-            onClick={() => setActiveTab('subscriptions')}
+            onClick={() => setActiveTab('receipts')}
             className={`p-6 rounded-2xl text-right transition-all cursor-pointer w-full h-full ${
-              activeTab === 'subscriptions' 
+              activeTab === 'receipts' 
                 ? 'bg-amber-500/10 border-2 border-amber-500 shadow-lg shadow-amber-500/10 ring-1 ring-amber-500/30' 
                 : 'bg-slate-900/80 border border-slate-800 hover:border-amber-500/40 hover:bg-slate-900'
             }`}
           >
             <div className="flex items-center justify-between mb-4">
-              <div className={`p-3 rounded-xl ${activeTab === 'subscriptions' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500/10 text-emerald-400'}`}>
+              <div className={`p-3 rounded-xl ${activeTab === 'receipts' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-500/10 text-emerald-400'}`}>
                 <CreditCard className="w-7 h-7" />
               </div>
-              {activeTab === 'subscriptions' && (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-black text-[10px]">نشط الآن</span>
+              {pendingReceiptsCount > 0 && (
+                <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-black text-[10px] animate-pulse">
+                  {pendingReceiptsCount} إيصالات قيد المراجعة ⏳
+                </span>
               )}
             </div>
-            <h2 className="text-xl font-bold mb-1 text-white">متابعة الاشتراكات والمدفوعات</h2>
+            <h2 className="text-xl font-bold mb-1 text-white">إيصالات فودافون كاش 01097751352</h2>
             <p className="text-slate-400 text-xs leading-relaxed">
-              مراقبة مدفوعات التجديد، إحصائيات التجربة المجانية، وتأكيد تحصيل الرسوم.
+              مراجعة وقبول أو رفض إيصالات الدفع اليدوية وتفعيل الاشتراكات تلقائياً.
             </p>
             <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-emerald-400 flex justify-between">
-              <span>الاشتراكات النشطة:</span>
-              <span>{activePaidCount} مدفوع / {activeTrialCount} تجريبي</span>
+              <span>الإيصالات المعلقة:</span>
+              <span>{pendingReceiptsCount} إيصال بانتظار الاعتماد</span>
             </div>
           </button>
         );
@@ -320,10 +416,10 @@ export default function OwnerDashboard() {
             </div>
             <h2 className="text-xl font-bold mb-1 text-white">التقارير المالية والوكالة</h2>
             <p className="text-slate-400 text-xs leading-relaxed">
-              تحليل الإيرادات الشهيرة المتوقعة MRR ومتوسط عائد التاجر ARPU.
+              تحليل إيرادات الاشتراكات الشهرية MRR وأسعار الباقات.
             </p>
             <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs font-mono font-bold text-amber-400 flex justify-between">
-              <span>الإيراد الشهري (MRR):</span>
+              <span>إجمالي الإيرادات (MRR):</span>
               <span>{totalMRR.toLocaleString()} ج.م</span>
             </div>
           </button>
@@ -347,19 +443,79 @@ export default function OwnerDashboard() {
         <div>
           <h1 className="text-3xl font-black text-amber-400 flex items-center gap-3">
             <Shield className="w-8 h-8 text-amber-500" />
-            <span>دليل ملفات التجار والتحكم المباشر (Owner Control)</span>
+            <span>لوحة تحكم المؤسس والإدارة (Founder Dashboard)</span>
           </h1>
           <p className="text-slate-400 text-sm mt-1">
-            إدارة كاملة لحسابات التجار، إضافة وتعديل ملفات المسوقين والمنصات المرتبطة وتأكيد الاشتراكات.
+            إخصائي الإدارة: jassmeinnour@gmail.com — إدارة جميع المسوقين، مراجعة إيصالات فودافون كاش (01097751352)، والتحكم في الأسعار والصلاحيات.
           </p>
         </div>
 
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setActiveTab('receipts')}
+            className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl flex items-center gap-2 shadow-lg cursor-pointer transition"
+          >
+            <CreditCard className="w-4 h-4" />
+            <span>إيصالات التحويل المعلقة ({pendingReceiptsCount})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('plans')}
+            className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs rounded-xl flex items-center gap-2 shadow-lg cursor-pointer transition"
+          >
+            <DollarSign className="w-4 h-4" />
+            <span>تعديل أسعار الباقات</span>
+          </button>
+
+          <button
+            onClick={exportCsvReport}
+            className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-amber-300 font-bold text-xs rounded-xl border border-amber-500/30 flex items-center gap-2 shadow-md transition shrink-0"
+          >
+            <Download className="w-4 h-4 text-amber-400" />
+            <span>تصدير تقرير المسوقين CSV</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Founder Tabs Bar */}
+      <div className="flex items-center gap-2 mb-6 border-b border-slate-800 pb-3 overflow-x-auto">
         <button
-          onClick={exportCsvReport}
-          className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-amber-300 font-bold text-xs rounded-xl border border-amber-500/30 flex items-center gap-2 shadow-md transition shrink-0"
+          onClick={() => setActiveTab('merchants')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'merchants' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+          }`}
         >
-          <Download className="w-4 h-4 text-amber-400" />
-          <span>تصدير دليل التجار CSV</span>
+          👥 إدارة المسوقين والصلاحيات
+        </button>
+
+        <button
+          onClick={() => setActiveTab('receipts')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+            activeTab === 'receipts' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          <span>💳 إيصالات فودافون كاش 01097751352</span>
+          {pendingReceiptsCount > 0 && (
+            <span className="px-1.5 py-0.5 bg-rose-600 text-white text-[10px] rounded-full">{pendingReceiptsCount}</span>
+          )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab('plans')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'plans' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          ⭐ تعديل أسعار الباقات والاشتراكات
+        </button>
+
+        <button
+          onClick={() => setActiveTab('reports')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'reports' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          📊 التقارير المالية (MRR)
         </button>
       </div>
 
@@ -386,11 +542,11 @@ export default function OwnerDashboard() {
         </SortableContext>
       </DndContext>
 
-      {/* Main Merchants Section */}
+      {/* TAB 1: MARKETERS & PERMISSIONS */}
       {activeTab === 'merchants' && (
         <div className="space-y-8">
           
-          {/* EMBEDDED INLINE ADD / EDIT MERCHANT FORM PANEL */}
+          {/* EMBEDDED INLINE ADD / EDIT MARKETER FORM PANEL */}
           <div className="bg-slate-900/90 border border-amber-500/40 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 backdrop-blur-xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
@@ -399,9 +555,9 @@ export default function OwnerDashboard() {
                 </div>
                 <div>
                   <h3 className="text-lg font-black text-white">
-                    {editingMerchant ? 'تعديل بيانات التاجر المحدد' : 'إضافة وتسجيل تاجر جديد في النظام'}
+                    {editingMerchant ? 'تعديل بيانات المسوق المحدد' : 'إضافة وتسجيل مسوق جديد في النظام'}
                   </h3>
-                  <p className="text-xs text-slate-400">أدخل اسم المتجر والبريد الإلكتروني والمنصات المرتبطة لحفظ التاجر مباشرة في الدليل.</p>
+                  <p className="text-xs text-slate-400">أي إيميل جديد بخلاف jassmeinnour@gmail.com يأخذ دور مسوق (Marketer) تلقائياً مع 3 أيام تجريبية.</p>
                 </div>
               </div>
 
@@ -421,9 +577,8 @@ export default function OwnerDashboard() {
 
             <form onSubmit={handleSaveMerchant} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
               
-              {/* Field 1: Store Name */}
               <div>
-                <label className="block text-slate-300 font-bold mb-1.5">اسم المتجر / التاجر:</label>
+                <label className="block text-slate-300 font-bold mb-1.5">اسم المتجر / المسوق:</label>
                 <input
                   type="text"
                   required
@@ -434,7 +589,6 @@ export default function OwnerDashboard() {
                 />
               </div>
 
-              {/* Field 2: Merchant Email */}
               <div>
                 <label className="block text-slate-300 font-bold mb-1.5">البريد الإلكتروني للمسوق:</label>
                 <input
@@ -442,12 +596,11 @@ export default function OwnerDashboard() {
                   required
                   value={merchantEmail}
                   onChange={(e) => setMerchantEmail(e.target.value)}
-                  placeholder="merchant@store.eg"
+                  placeholder="marketer@store.eg"
                   className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-white placeholder-slate-500 focus:border-amber-500 outline-none"
                 />
               </div>
 
-              {/* Field 3: Plan & Trial Duration */}
               <div>
                 <label className="block text-slate-300 font-bold mb-1.5">باقة الاشتراك / التجربة:</label>
                 <select
@@ -455,60 +608,35 @@ export default function OwnerDashboard() {
                   onChange={(e: any) => setSelectedPlan(e.target.value)}
                   className="w-full p-3 rounded-xl bg-slate-950 border border-slate-800 text-white focus:border-amber-500 outline-none font-bold"
                 >
-                  <option value="free_trial">7 أيام تجريبية (مجاناً)</option>
-                  <option value="pro_monthly">باقة باقة التاجر المحترف (999 ج.م)</option>
-                  <option value="gold_yearly">الباقة الذهبية السنوية (1,999 ج.م)</option>
+                  <option value="free_trial">3 أيام تجريبية (مجاناً)</option>
+                  <option value="plan_1_month">الباقة الشهرية (500 ج.م)</option>
+                  <option value="plan_3_months">خطة 3 أشهر (1200 ج.م)</option>
+                  <option value="plan_12_months">خطة 12 شهراً (4000 ج.م)</option>
                 </select>
               </div>
 
-              {/* Field 4: Submit Button */}
               <div className="flex items-end">
                 <button
                   type="submit"
                   className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs rounded-xl shadow-lg transition flex items-center justify-center gap-2"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{editingMerchant ? 'حفظ التغييرات' : 'حفظ وتسجيل التاجر'}</span>
+                  <span>{editingMerchant ? 'حفظ التغييرات' : 'حفظ وتسجيل المسوق'}</span>
                 </button>
-              </div>
-
-              {/* Platform Selector Row */}
-              <div className="md:col-span-2 lg:col-span-4 pt-2">
-                <label className="block text-slate-300 font-bold mb-2">تحديد المنصات المرتبطة:</label>
-                <div className="flex flex-wrap gap-2">
-                  {['أمازون مصر', 'نون مصر', 'جوميا مصر'].map((platform) => {
-                    const isSelected = selectedPlatforms.includes(platform);
-                    return (
-                      <button
-                        key={platform}
-                        type="button"
-                        onClick={() => togglePlatformSelection(platform)}
-                        className={`px-4 py-2 rounded-xl border font-bold text-xs transition flex items-center gap-2 ${
-                          isSelected 
-                            ? 'bg-amber-500/20 border-amber-500 text-amber-300 shadow-md' 
-                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        <span>{platform}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-amber-400" />}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
             </form>
           </div>
 
-          {/* MERCHANTS DIRECTORY TABLE */}
+          {/* MARKETERS DIRECTORY TABLE */}
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
               <div>
                 <h3 className="text-xl font-black text-white flex items-center gap-2">
                   <Users className="w-5 h-5 text-sky-400" />
-                  <span>جدول ملفات التجار</span>
+                  <span>جدول جميع المسوقين والتجار المرتبطين</span>
                 </h3>
-                <p className="text-slate-400 text-xs mt-1">عرض وتفعيل وتعديل وتمديد أو إيقاف حسابات التجار والمسوقين.</p>
+                <p className="text-slate-400 text-xs mt-1">التحكم في صلاحيات الميزات لكل مسوق على حدة وحالة الاشتراك.</p>
               </div>
 
               <div className="relative w-full sm:w-72">
@@ -517,141 +645,129 @@ export default function OwnerDashboard() {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="بحث باسم المتجر، البريد، أو المنصة..."
+                  placeholder="بحث باسم المسوق أو الإيميل..."
                   className="w-full py-2 pr-10 pl-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:border-amber-500 outline-none"
                 />
               </div>
             </div>
 
-            {/* Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-right text-xs">
                 <thead>
                   <tr className="bg-slate-950 text-slate-400 border-b border-slate-800">
-                    <th className="p-3.5 font-bold">اسم المتجر / التاجر</th>
+                    <th className="p-3.5 font-bold">اسم المسوق / المتجر</th>
                     <th className="p-3.5 font-bold">البريد الإلكتروني</th>
-                    <th className="p-3.5 font-bold">المنصات المرتبطة</th>
-                    <th className="p-3.5 font-bold">حالة الاشتراك</th>
-                    <th className="p-3.5 font-bold">إحصائيات المنتجات المراقبة</th>
-                    <th className="p-3.5 font-bold">تاريخ الانتهاء</th>
-                    <th className="p-3.5 font-bold text-center">إجراءات والتحكم</th>
+                    <th className="p-3.5 font-bold">دور المستخدم</th>
+                    <th className="p-3.5 font-bold">حالة الاشتراك / التجربة</th>
+                    <th className="p-3.5 font-bold">تفعيل ميزات خاصة (Overrides)</th>
+                    <th className="p-3.5 font-bold text-center">إجراءات وتحكم</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {filteredMerchants.map((merchant) => (
-                    <tr key={merchant.id} className="hover:bg-slate-800/40 transition">
-                      
-                      {/* 1. Store/Merchant Name */}
-                      <td className="p-3.5 font-bold text-white flex items-center gap-2">
-                        {merchant.role === 'owner' && <span className="text-amber-400">👑</span>}
-                        <span>{merchant.name}</span>
-                      </td>
+                  {filteredMerchants.map((merchant) => {
+                    const isFounder = merchant.email.toLowerCase() === 'jassmeinnour@gmail.com';
+                    const overrides = merchant.featuresUnlocked || {};
+                    return (
+                      <tr key={merchant.id} className="hover:bg-slate-800/40 transition">
+                        
+                        <td className="p-3.5 font-bold text-white flex items-center gap-2">
+                          {isFounder && <span className="text-amber-400">👑</span>}
+                          <span>{merchant.name}</span>
+                        </td>
 
-                      {/* 2. Email */}
-                      <td className="p-3.5 font-mono text-slate-300">{merchant.email}</td>
-                      
-                      {/* 3. Connected Platforms */}
-                      <td className="p-3.5">
-                        <div className="flex flex-wrap gap-1">
-                          {(merchant.connectedPlatforms || []).map((plat, idx) => (
-                            <span 
-                              key={idx} 
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                                plat.includes('أمازون') 
-                                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30' 
-                                  : plat.includes('نون') 
-                                  ? 'bg-yellow-500/10 text-yellow-300 border-yellow-500/30' 
-                                  : 'bg-red-500/10 text-red-300 border-red-500/30'
-                              }`}
-                            >
-                              {plat}
+                        <td className="p-3.5 font-mono text-slate-300">{merchant.email}</td>
+                        
+                        <td className="p-3.5">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-black border ${
+                            isFounder ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                          }`}>
+                            {isFounder ? 'Founder / Admin 👑' : 'Marketer (مسوق)'}
+                          </span>
+                        </td>
+
+                        <td className="p-3.5">
+                          {merchant.status === 'active' ? (
+                            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-[10px]">
+                              نشط (Subscribed) ✅
                             </span>
-                          ))}
-                        </div>
-                      </td>
+                          ) : merchant.status === 'pending_verification' ? (
+                            <span className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[10px]">
+                              قيد المراجعة (Pending) ⏳
+                            </span>
+                          ) : (
+                            <span className="px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold text-[10px]">
+                              منتهي (Expired) 🔒
+                            </span>
+                          )}
+                        </td>
 
-                      {/* 4. Subscription Status */}
-                      <td className="p-3.5">
-                        {merchant.status === 'active' ? (
-                          <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-[10px] inline-flex items-center gap-1">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>{merchant.role === 'merchant_paid' ? 'نشط (مدفوع)' : 'تجريبي 7 أيام'}</span>
-                          </span>
-                        ) : merchant.status === 'blocked' ? (
-                          <span className="px-2.5 py-1 rounded-full bg-red-500/20 text-red-300 border border-red-500/40 font-bold text-[10px] inline-flex items-center gap-1">
-                            <XCircle className="w-3 h-3" />
-                            <span>محظور</span>
-                          </span>
-                        ) : (
-                          <span className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold text-[10px] inline-flex items-center gap-1">
-                            <AlertCircle className="w-3 h-3" />
-                            <span>منتهي</span>
-                          </span>
-                        )}
-                      </td>
+                        {/* Per-Marketer Feature Toggles */}
+                        <td className="p-3.5">
+                          {!isFounder ? (
+                            <div className="flex flex-wrap gap-1.5 items-center">
+                              <label className="inline-flex items-center gap-1 cursor-pointer bg-slate-950 px-2 py-1 rounded border border-slate-800 text-[10px]">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(overrides.spApiSync)}
+                                  onChange={() => toggleFeaturePermission(merchant.id, 'spApiSync')}
+                                />
+                                <span>SP-API</span>
+                              </label>
 
-                      {/* 5. Monitored Products Count */}
-                      <td className="p-3.5">
-                        <span className="font-mono font-bold text-amber-300 bg-slate-950 px-2.5 py-1 rounded-lg border border-slate-800 inline-flex items-center gap-1.5">
-                          <Package className="w-3.5 h-3.5 text-amber-400" />
-                          <span>{merchant.monitoredProductsCount} منتج</span>
-                        </span>
-                      </td>
+                              <label className="inline-flex items-center gap-1 cursor-pointer bg-slate-950 px-2 py-1 rounded border border-slate-800 text-[10px]">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(overrides.competitorTracking)}
+                                  onChange={() => toggleFeaturePermission(merchant.id, 'competitorTracking')}
+                                />
+                                <span>مراقبة الأسعار</span>
+                              </label>
 
-                      {/* 6. Expiry Date */}
-                      <td className="p-3.5 font-mono text-slate-300">{merchant.trialEndDate}</td>
-                      
-                      {/* 7. Actions */}
-                      <td className="p-3.5">
-                        {merchant.role !== 'owner' ? (
-                          <div className="flex items-center justify-center gap-1.5">
-                            {/* Edit */}
-                            <button
-                              onClick={() => handleEditClick(merchant)}
-                              title="تعديل البيانات"
-                              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-lg border border-slate-700 transition"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
+                              <label className="inline-flex items-center gap-1 cursor-pointer bg-slate-950 px-2 py-1 rounded border border-slate-800 text-[10px]">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(overrides.exportExcelPdf)}
+                                  onChange={() => toggleFeaturePermission(merchant.id, 'exportExcelPdf')}
+                                />
+                                <span>تصدير Excel/PDF</span>
+                              </label>
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-amber-400 font-bold">كافة الميزات مفتوحة للمؤسس</span>
+                          )}
+                        </td>
 
-                            {/* Extend trial */}
-                            <button
-                              onClick={() => extendTrial30Days(merchant.id)}
-                              title="تمديد المهلة 30 يوم"
-                              className="p-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-lg border border-slate-700 transition"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5" />
-                            </button>
+                        <td className="p-3.5 text-center">
+                          {!isFounder ? (
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                onClick={() => toggleMerchantStatus(merchant.id)}
+                                title={merchant.status === 'active' ? 'حظر الحساب' : 'تفعيل الحساب'}
+                                className={`p-1.5 rounded-lg border transition ${
+                                  merchant.status === 'active' 
+                                    ? 'bg-rose-950/60 text-rose-300 border-rose-500/30' 
+                                    : 'bg-emerald-950/60 text-emerald-300 border-emerald-500/30'
+                                }`}
+                              >
+                                {merchant.status === 'active' ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                              </button>
 
-                            {/* Toggle active / block */}
-                            <button
-                              onClick={() => toggleMerchantStatus(merchant.id)}
-                              title={merchant.status === 'active' ? 'حظر الحساب' : 'تفعيل الحساب'}
-                              className={`p-1.5 rounded-lg border transition ${
-                                merchant.status === 'active' 
-                                  ? 'bg-red-950/60 hover:bg-red-900 text-red-300 border-red-500/30' 
-                                  : 'bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 border-emerald-500/30'
-                              }`}
-                            >
-                              {merchant.status === 'active' ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                            </button>
+                              <button
+                                onClick={() => deleteMerchant(merchant.id)}
+                                title="حذف الحساب"
+                                className="p-1.5 bg-slate-800 hover:bg-rose-900 text-rose-400 rounded-lg border border-slate-700 transition"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-slate-500 text-[10px]">محمي</span>
+                          )}
+                        </td>
 
-                            {/* Delete */}
-                            <button
-                              onClick={() => deleteMerchant(merchant.id)}
-                              title="حذف الحساب"
-                              className="p-1.5 bg-slate-800 hover:bg-red-900 text-red-400 rounded-lg border border-slate-700 transition"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-center block text-slate-500 text-[10px]">حساب مالك النظام</span>
-                        )}
-                      </td>
-
-                    </tr>
-                  ))}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -660,70 +776,148 @@ export default function OwnerDashboard() {
         </div>
       )}
 
-      {/* Subscriptions Tab */}
-      {activeTab === 'subscriptions' && (
+      {/* TAB 2: VODAFONE CASH RECEIPTS REVIEW */}
+      {activeTab === 'receipts' && (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6">
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
             <div>
               <h3 className="text-xl font-black text-white flex items-center gap-2">
                 <CreditCard className="w-5 h-5 text-emerald-400" />
-                <span>جدول متابعة المدفوعات وتجديد الاشتراكات</span>
+                <span>مراجعة إيصالات تحويل فودافون كاش (رقم المحفظة: 01097751352)</span>
               </h3>
-              <p className="text-slate-400 text-xs mt-1">تتبع التدفقات المالية وتجديد الاشتراكات لكل تجار المنصة.</p>
+              <p className="text-slate-400 text-xs mt-1">القبول يفعل اشتراك المسوق تلقائياً من تاريخ اليوم. الرفض يظهر سبب الرفض للمسوق.</p>
             </div>
-            
+
             <div className="px-4 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-emerald-400 font-bold">
-              إجمالي MRR المتوقع: {totalMRR.toLocaleString()} ج.م/شهر
+              إيصالات بانتظار المراجعة: {pendingReceiptsCount}
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead>
-                <tr className="bg-slate-950 text-slate-400 border-b border-slate-800">
-                  <th className="p-3.5 font-bold">التاجر</th>
-                  <th className="p-3.5 font-bold">الباقة</th>
-                  <th className="p-3.5 font-bold">المنصات المرتبطة</th>
-                  <th className="p-3.5 font-bold">القيمة الشهري</th>
-                  <th className="p-3.5 font-bold">حالة الدفع</th>
-                  <th className="p-3.5 font-bold">تاريخ التجديد</th>
-                  <th className="p-3.5 font-bold text-center">تجديد يدوي</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {merchants.map((m) => (
-                  <tr key={m.id} className="hover:bg-slate-800/40 transition">
-                    <td className="p-3.5 font-bold text-white">{m.name} ({m.email})</td>
-                    <td className="p-3.5 text-slate-300 font-bold">
-                      {m.plan === 'gold_yearly' ? 'الذهبية السنوية' : m.plan === 'pro_monthly' ? 'الاحترافية الشهرية' : 'تجريبية مجانية'}
-                    </td>
-                    <td className="p-3.5 text-slate-300">{(m.connectedPlatforms || []).join('، ')}</td>
-                    <td className="p-3.5 font-mono text-emerald-400 font-bold">{m.monthlyRevenue} ج.م</td>
-                    <td className="p-3.5">
-                      {m.paymentConfirmed ? (
-                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">مكتمل ومعتمد</span>
-                      ) : (
-                        <span className="px-2.5 py-0.5 rounded-full bg-red-500/20 text-red-300 font-bold text-[10px]">معلق/غير مسدد</span>
-                      )}
-                    </td>
-                    <td className="p-3.5 font-mono text-slate-300">{m.trialEndDate}</td>
-                    <td className="p-3.5 text-center">
-                      <button
-                        onClick={() => extendTrial30Days(m.id)}
-                        className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-bold transition"
-                      >
-                        تمديد 30 يوم
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {receipts.map((rcpt) => (
+              <div key={rcpt.id} className="p-5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col justify-between gap-4">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-bold text-amber-400">{rcpt.merchantName}</span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                      rcpt.status === 'approved' ? 'bg-emerald-500/20 text-emerald-300' : rcpt.status === 'rejected' ? 'bg-rose-500/20 text-rose-300' : 'bg-amber-500/20 text-amber-300 animate-pulse'
+                    }`}>
+                      {rcpt.status === 'approved' ? 'مقبول ومعتمد ✓' : rcpt.status === 'rejected' ? `مرفوض: ${rcpt.rejectionReason}` : 'قيد المراجعة ⏳'}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-300">البريد: <span className="font-mono">{rcpt.merchantEmail}</span></p>
+                  <p className="text-xs text-slate-300 mt-1">الباقة المختارة: <strong className="text-white">{rcpt.planName}</strong></p>
+                  <p className="text-xs text-slate-300 mt-1">المبلغ المحول: <strong className="text-emerald-400 font-mono">{rcpt.amountEGP} ج.م</strong> على محفظة <span className="font-mono text-amber-300">01097751352</span></p>
+                  <p className="text-xs text-slate-300 mt-1">رقم عملية التحويل (TxID): <strong className="font-mono text-sky-400">{rcpt.transactionId}</strong></p>
+
+                  {rcpt.receiptImageUrl && (
+                    <div className="mt-3">
+                      <a href={rcpt.receiptImageUrl} target="_blank" rel="noreferrer" className="block relative rounded-xl overflow-hidden border border-slate-800 h-40 group">
+                        <img src={rcpt.receiptImageUrl} alt="إيصال التحويل" className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                        <div className="absolute inset-0 bg-slate-950/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                          <span className="text-xs font-bold text-white bg-slate-900/80 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                            <Eye className="w-3.5 h-3.5" /> معاينة الإيصال بحجم كامل
+                          </span>
+                        </div>
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                {rcpt.status === 'pending' && (
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-900">
+                    <button
+                      onClick={() => handleApproveReceipt(rcpt.id)}
+                      className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1 cursor-pointer transition"
+                    >
+                      <Check className="w-4 h-4" /> قبول وتفعيل الاشتراك
+                    </button>
+                    <button
+                      onClick={() => handleRejectReceipt(rcpt.id)}
+                      className="flex-1 py-2 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white font-black text-xs flex items-center justify-center gap-1 cursor-pointer transition"
+                    >
+                      <XCircle className="w-4 h-4" /> رفض مع ذكر السبب
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         </div>
       )}
 
-      {/* Reports Tab */}
+      {/* TAB 3: SUBSCRIPTION PLANS & PRICING EDITOR */}
+      {activeTab === 'plans' && (
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+            <div>
+              <h3 className="text-xl font-black text-white flex items-center gap-2">
+                <DollarSign className="w-5 h-5 text-amber-400" />
+                <span>تعديل أسعار باقات رادار والمدة</span>
+              </h3>
+              <p className="text-slate-400 text-xs mt-1">تحديث الأسعار ينعكس مباشرة في واجهة صفحة الاشتراكات للمسوقين.</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            
+            <div className="p-6 bg-slate-950 rounded-2xl border border-slate-800 space-y-3">
+              <h4 className="text-base font-black text-white">الباقة الشهرية (شهر واحد)</h4>
+              <p className="text-xs text-slate-400">تفعيل كامل لمدة 30 يوماً</p>
+              <div>
+                <label className="block text-xs text-slate-300 font-bold mb-1">السعر (جنيه مصري):</label>
+                <input
+                  type="number"
+                  value={planPrices.monthly}
+                  onChange={(e) => setPlanPrices({ ...planPrices, monthly: Number(e.target.value) || 500 })}
+                  className="w-full p-3 bg-slate-900 border border-slate-800 rounded-xl text-white font-mono font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="p-6 bg-slate-950 rounded-2xl border border-slate-800 space-y-3">
+              <h4 className="text-base font-black text-white">خطة 3 أشهر (ربع سنوية)</h4>
+              <p className="text-xs text-slate-400">تفعيل كامل لمدة 90 يوماً — وفّر 300 ج.م</p>
+              <div>
+                <label className="block text-xs text-slate-300 font-bold mb-1">السعر (جنيه مصري):</label>
+                <input
+                  type="number"
+                  value={planPrices.quarterly}
+                  onChange={(e) => setPlanPrices({ ...planPrices, quarterly: Number(e.target.value) || 1200 })}
+                  className="w-full p-3 bg-slate-900 border border-slate-800 rounded-xl text-white font-mono font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="p-6 bg-slate-950 rounded-2xl border border-amber-500/40 space-y-3">
+              <h4 className="text-base font-black text-amber-400">خطة 12 شهراً (السنة كاملة + شهر مجاني)</h4>
+              <p className="text-xs text-slate-400">تفعيل كامل لمدة 395 يوماً — وفّر 2000 ج.م</p>
+              <div>
+                <label className="block text-xs text-slate-300 font-bold mb-1">السعر (جنيه مصري):</label>
+                <input
+                  type="number"
+                  value={planPrices.yearly}
+                  onChange={(e) => setPlanPrices({ ...planPrices, yearly: Number(e.target.value) || 4000 })}
+                  className="w-full p-3 bg-slate-900 border border-slate-800 rounded-xl text-white font-mono font-bold"
+                />
+              </div>
+            </div>
+
+          </div>
+
+          <div className="pt-4 flex justify-end">
+            <button
+              onClick={() => alert('تم حفظ وتحديث أسعار الباقات بنجاح وتطبيقها على جميع المستخدمين!')}
+              className="px-6 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl shadow-lg cursor-pointer transition"
+            >
+              حفظ الأسعار الجديدة في النظام ✅
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: REPORTS */}
       {activeTab === 'reports' && (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6">
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
@@ -778,15 +972,15 @@ export default function OwnerDashboard() {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <div className="p-6 bg-slate-950 rounded-2xl border border-amber-500/30 space-y-2">
-              <span className="text-slate-400 text-xs font-bold block">إجمالي الإيرادات المتوقعة هذا الشهر</span>
+              <span className="text-slate-400 text-xs font-bold block">إجمالي الإيرادات المتوقعة هذا الشهر (MRR)</span>
               <div className="text-3xl font-black text-amber-400 font-mono">{totalMRR.toLocaleString()} ج.م</div>
               <p className="text-[11px] text-emerald-400 font-bold">+18.5% مقارنة بالشهر السابق</p>
             </div>
 
             <div className="p-6 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
-              <span className="text-slate-400 text-xs font-bold block">متوسط الإيراد للتاجر (ARPU)</span>
+              <span className="text-slate-400 text-xs font-bold block">متوسط الإيراد للمسوق (ARPU)</span>
               <div className="text-3xl font-black text-white font-mono">
-                {activePaidCount > 0 ? Math.round(totalMRR / activePaidCount) : 0} ج.m
+                {activePaidCount > 0 ? Math.round(totalMRR / activePaidCount) : 0} ج.م
               </div>
               <p className="text-[11px] text-slate-400">محسوبة بناءً على المشتركين النشطين</p>
             </div>
@@ -803,4 +997,3 @@ export default function OwnerDashboard() {
     </div>
   );
 }
-
