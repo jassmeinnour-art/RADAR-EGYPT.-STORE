@@ -137,8 +137,8 @@ export const AmazonMultiItemWaybillCropperModal: React.FC<AmazonMultiItemWaybill
       paymentMethod: 'cod',
       isPaid: false,
       orderStatus: 'scheduled',
-      merchantId: activeMerchant?.id || 'merchant-mahmeud-said',
-      merchantName: activeMerchant?.storeName || 'متجر محمود سعيد'
+      merchantId: activeMerchant?.id || '',
+      merchantName: activeMerchant?.storeName || 'متجر التاجر'
     };
   }, [orders, selectedOrderId, activeMerchant]);
 

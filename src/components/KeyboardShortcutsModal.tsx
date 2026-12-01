@@ -48,7 +48,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
           ? [
               {
                 keys: ['O'],
-                description: 'فتح لوحة تحكم المالكة العليا (Super Admin)',
+                description: 'فتح لوحة تحكم المؤسس / Super Admin',
                 badge: 'خاص بالمالك 👑'
               }
             ]

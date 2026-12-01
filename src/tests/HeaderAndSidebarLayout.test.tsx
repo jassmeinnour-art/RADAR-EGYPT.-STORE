@@ -210,7 +210,7 @@ describe('Compact 48px Header, Unified AppSidebar, and Zero-Duplicate Cleanup', 
       'استورد ملف أمازون (TXT)',
       'سحب من الجيميل',
       'إعدادات الحساب',
-      'لوحة Super Admin',
+      'لوحة المؤسس / Super Admin',
       'الوضع النهاري',
       'التنبيهات',
       'تثبيت التطبيق',
@@ -219,6 +219,8 @@ describe('Compact 48px Header, Unified AppSidebar, and Zero-Duplicate Cleanup', 
     for (const label of expectedSingleLabels) {
       expect(screen.getAllByText(label)).toHaveLength(1);
     }
+
+    expect(screen.queryByText('لوحة Super Admin')).not.toBeInTheDocument();
 
     // Verify removed clutter is not in sidebar
     expect(screen.queryByText(/تنسيق الأزرار/)).not.toBeInTheDocument();

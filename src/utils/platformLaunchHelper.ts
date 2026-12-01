@@ -1372,8 +1372,8 @@ export async function resolveDynamicStoreAmazonCredentials(
       }
     : (storedMatch || storedMerchants[0]);
 
-  const merchantId = localMerchant?.id || activeId || 'merchant-mahmeud-said';
-  const merchantName = localMerchant?.storeName || 'متجر محمود سعيد (Mahmeud Said Store)';
+  const merchantId = localMerchant?.id || activeId || '';
+  const merchantName = localMerchant?.storeName || 'متجر التاجر';
   const dataMode: 'live' | 'demo' = localMerchant?.dataMode || localMerchant?.apiCredentials?.dataMode || 'live';
 
   // 1. Validate direct merchant State / LocalStorage / Override fields first
@@ -1594,7 +1594,7 @@ export function getActiveManagedMerchantId(): string {
     const saved = localStorage.getItem(STORAGE_ACTIVE_MANAGED_MERCHANT_KEY);
     if (saved && saved !== 'merchant-step-queen' && saved !== 'merchant-star-steel') return saved;
   } catch {}
-  return 'merchant-mahmeud-said';
+  return '';
 }
 
 /**

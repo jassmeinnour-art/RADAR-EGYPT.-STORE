@@ -1729,7 +1729,7 @@ export default function HelpPage({ onNavigateToPlatformsGuide, onStartTour, onOp
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    إدارة سجلات التجار (مثل التاجر محمود سعيد `mahmeudsaid4@gmail.com` مع Seller ID `A37JIM7LHQI6IM`) في مكان واحد. التجار سجلات بيانات يديرها المؤسس فقط ولا يوجد لهم تسجيل دخول أو حسابات في التطبيق، مع حصر الدخول وصلاحيات Supabase RLS على حساب المؤسس <strong className="text-amber-400">jassmeinnour@gmail.com</strong> فقط.
+                    إدارة سجلات التجار في مكان واحد. التجار سجلات بيانات يديرها المسوق أو المؤسس ولا يوجد لهم تسجيل دخول أو حسابات في التطبيق، مع عزل بيانات كل مستخدم بحسب حسابه وصلاحيات Supabase RLS الخاصة به.
                   </p>
                 </div>
 

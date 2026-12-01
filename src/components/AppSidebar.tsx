@@ -712,22 +712,15 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           ? [
               {
                 id: 'founder_dashboard_tab',
-                label: 'لوحة المؤسس والمدفوعات',
+                label: 'لوحة المؤسس / Super Admin',
                 icon: <Shield className="w-4 h-4 text-amber-400" />,
                 preloadTab: 'founder_dashboard' as WorkspaceTab,
                 isActive: activeTab === 'founder_dashboard',
-                badge: 'مؤسس',
+                badge: 'founder',
                 action: () => {
                   onSelectTab('founder_dashboard');
                   if (typeof window !== 'undefined') window.history.pushState({}, '', '/founder');
                 },
-              },
-              {
-                id: 'super_admin',
-                label: 'لوحة Super Admin',
-                icon: <Crown className="w-4 h-4 text-amber-300" />,
-                badge: 'مالك',
-                action: () => onOpenOwnerDashboard(),
               },
             ]
           : []),

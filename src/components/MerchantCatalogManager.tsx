@@ -147,7 +147,7 @@ export const MerchantCatalogManager: React.FC<MerchantCatalogManagerProps> = ({
       const saved = localStorage.getItem('merchant_radar_pinned_merchant_ids');
       if (saved) return JSON.parse(saved);
     } catch {}
-    return ['merchant-mahmeud-said'];
+    return [];
   });
 
   // Listen for merchants list updates and deduplication events
@@ -204,7 +204,7 @@ export const MerchantCatalogManager: React.FC<MerchantCatalogManagerProps> = ({
         }
       }
     } catch {}
-    return allMerchants[0]?.id || 'merchant-mahmeud-said';
+    return allMerchants[0]?.id || '';
   });
 
   // When prop selectedMerchant changes, update local state

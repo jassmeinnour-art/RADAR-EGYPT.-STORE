@@ -330,7 +330,7 @@ export const MultiMerchantTradersPage: React.FC<MultiMerchantTradersPageProps> =
                   required
                   value={newSellerName}
                   onChange={(e) => setNewSellerName(e.target.value)}
-                  placeholder="مثال: متجر محمود سعيد"
+                  placeholder="مثال: اسم التاجر أو المتجر"
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs text-white focus:outline-none focus:border-amber-500 transition-colors"
                 />
               </div>

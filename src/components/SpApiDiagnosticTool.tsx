@@ -95,12 +95,6 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
       if (conn.refreshToken) setCustomRefreshToken(conn.refreshToken);
       return;
     }
-    if (traderId === 'mahmoud_default') {
-      setCustomSellerId('A37JIM7LHQI6IM');
-      const conn = getTraderAmazonConnection('A37JIM7LHQI6IM');
-      if (conn.refreshToken) setCustomRefreshToken(conn.refreshToken);
-      return;
-    }
 
     const matched = traders.find((t) => t.id === traderId);
     if (matched) {
@@ -523,9 +517,8 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
                 className="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-800 text-white font-bold outline-none focus:border-amber-500 transition"
               >
                 <option value="khaled_default">تاجر خالد محمد (A23IW2QPEITPWT) ⚡</option>
-                <option value="mahmoud_default">تاجر محمود سعيد (A37JIM7LHQI6IM)</option>
                 {traders
-                  .filter((t) => t.id !== 'khaled_default' && t.id !== 'mahmoud_default')
+                  .filter((t) => t.id !== 'khaled_default')
                   .map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.seller_name} ({t.seller_id || t.id})

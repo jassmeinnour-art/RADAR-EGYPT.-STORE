@@ -430,7 +430,7 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
 
     it('keeps Reset Password form mounted inside App even if Supabase sets temporary recovery session on /reset-password', () => {
       mockAuthState.user = { uid: 'founder-1', email: OWNER_EMAIL, isAnonymous: false };
-      mockAuthState.profile = { uid: 'founder-1', email: OWNER_EMAIL, role: 'super_admin' };
+      mockAuthState.profile = { uid: 'founder-1', email: OWNER_EMAIL, role: 'founder' };
       mockAuthState.isOwner = true;
       mockAuthState.isPasswordRecovery = true;
       window.history.replaceState({}, '', '/reset-password#access_token=abc&type=recovery');
@@ -447,7 +447,7 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
 
     it('mounts authenticated founder home workspace (DashboardHome + Shell) cleanly with zero ErrorBoundary fallbacks', async () => {
       mockAuthState.user = { uid: 'founder-1', email: OWNER_EMAIL, isAnonymous: false };
-      mockAuthState.profile = { uid: 'founder-1', email: OWNER_EMAIL, role: 'super_admin' };
+      mockAuthState.profile = { uid: 'founder-1', email: OWNER_EMAIL, role: 'founder' };
       mockAuthState.isOwner = true;
       window.history.replaceState({}, '', '/');
 
@@ -462,6 +462,39 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
       expect(screen.getByText(/كيفية الاستخدام/)).toBeInTheDocument();
       // Ensure NO ErrorBoundary fallback UI appeared
       expect(screen.queryByText(/قسم آمن معزول/)).not.toBeInTheDocument();
+    });
+
+    it('redirects /super-admin automatically to /founder for founder and shows Go Home guard for regular marketer', async () => {
+      mockAuthState.user = { uid: 'founder-1', email: OWNER_EMAIL, isAnonymous: false };
+      mockAuthState.profile = { uid: 'founder-1', email: OWNER_EMAIL, role: 'founder' };
+      mockAuthState.isOwner = true;
+      window.history.replaceState({}, '', '/super-admin');
+
+      const { unmount } = render(
+        <ErrorBoundary sectionName="root-app" sectionTitle="تطبيق رادار مصر">
+          <App />
+        </ErrorBoundary>
+      );
+
+      await waitFor(() => {
+        expect(window.location.pathname).toBe('/founder');
+      });
+      unmount();
+
+      // Non-founder marketer cannot view founder panel and gets Go Home button
+      mockAuthState.user = { uid: 'marketer-1', email: 'marketer@example.com', isAnonymous: false };
+      mockAuthState.profile = { uid: 'marketer-1', email: 'marketer@example.com', role: 'marketer' };
+      mockAuthState.isOwner = false;
+      window.history.replaceState({}, '', '/founder');
+
+      render(
+        <ErrorBoundary sectionName="root-app" sectionTitle="تطبيق رادار مصر">
+          <App />
+        </ErrorBoundary>
+      );
+
+      expect(await screen.findByText(/لوحة المؤسس مخصصة لمالكة النظام فقط/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'ارجع للرئيسية' })).toBeInTheDocument();
     });
   });
 
@@ -486,10 +519,11 @@ describe('Integration Tests: Login Flow, Core App Components & ErrorBoundary Res
         </div>
       );
 
-      // Failing section shows tailored Arabic fallback
+      // Failing section shows tailored Arabic fallback & Go Home button
       expect(screen.getByText('تعذر تحميل خريطة النطاقات السعرية')).toBeInTheDocument();
       expect(screen.getByText('تعذر رسم الخريطة الحرارية مؤقتاً.')).toBeInTheDocument();
       expect(screen.getByText('قسم آمن معزول')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /ارجع للرئيسية/ })).toBeInTheDocument();
 
       // Sibling section remains completely operational
       expect(screen.getByText('كتالوج المنتجات سليم')).toBeInTheDocument();

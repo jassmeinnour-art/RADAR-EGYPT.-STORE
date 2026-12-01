@@ -279,7 +279,7 @@ export const EditTraderModal: React.FC<EditTraderModalProps> = ({
                   setForm({ ...form, email: e.target.value, gmail: e.target.value });
                 }}
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500 text-left"
-                placeholder="mahmeudsaid4@gmail.com"
+                placeholder="مثال: trader@example.com"
               />
             </div>
 
@@ -298,7 +298,7 @@ export const EditTraderModal: React.FC<EditTraderModalProps> = ({
                     setForm({ ...form, seller_id: e.target.value });
                   }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white font-mono focus:outline-none focus:border-amber-500 text-left"
-                  placeholder="A37JIM7LHQI6IM"
+                  placeholder="مثال: SELLER_ID_XXXX"
                 />
               </div>
               <div>
@@ -315,7 +315,7 @@ export const EditTraderModal: React.FC<EditTraderModalProps> = ({
                     setForm({ ...form, phone: e.target.value });
                   }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500 text-left"
-                  placeholder="+20 100 000 0000"
+                  placeholder="مثال: 01000000000"
                 />
               </div>
             </div>

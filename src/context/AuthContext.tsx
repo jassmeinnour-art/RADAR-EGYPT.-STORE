@@ -310,7 +310,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: founder ? 'super_admin' : 'marketer',
+          role: founder ? 'founder' : 'marketer',
           sessionCount: 1,
         };
       }
@@ -319,7 +319,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!initial || initial.isAnonymous || !initialEmail) return null;
       const founder = isFounderEmail(initialEmail);
       const cached = getCachedUserProfile(initial.uid);
-      if (cached) return { ...cached, role: founder ? 'super_admin' : (cached.role || 'marketer'), email: initialEmail };
+      if (cached) return { ...cached, role: founder ? 'founder' : (cached.role || 'marketer'), email: initialEmail };
       return {
         uid: initial.uid,
         displayName: initial.displayName || (founder ? 'ياسمين نور — المؤسس' : initialEmail.split('@')[0] || 'مسوق رادار'),
@@ -327,7 +327,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         storeName: founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار',
         city: 'القاهرة',
         preferredCurrency: 'EGP',
-        role: founder ? 'super_admin' : 'marketer',
+        role: founder ? 'founder' : 'marketer',
         sessionCount: 1,
       };
     } catch {
@@ -434,7 +434,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: isOwnerAccount
           ? 'ياسمين نور (مالكة المنظومة 👑)'
           : cached.displayName || currentUser.displayName || defaultMarketerName,
-        role: isOwnerAccount ? 'super_admin' : (cached.role || 'marketer'),
+        role: isOwnerAccount ? 'founder' : (cached.role || 'marketer'),
       };
       setProfile(updatedCached);
       setSessionData({
@@ -456,7 +456,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         storeName: customStoreName || (isOwnerAccount ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
         city: 'القاهرة',
         preferredCurrency: 'EGP',
-        role: isOwnerAccount ? 'super_admin' : 'marketer',
+        role: isOwnerAccount ? 'founder' : 'marketer',
         sessionCount: 1,
       };
       setProfile(fastInitial);
@@ -513,7 +513,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           email: finalEmail,
           photoURL: existingProfileData.photoURL || currentUser.photoURL || '',
           storeName: customStoreName || existingProfileData.storeName || 'مساحة المسوق — رادار',
-          role: finalIsOwner ? 'super_admin' : (existingProfileData.role || 'marketer'),
+          role: finalIsOwner ? 'founder' : (existingProfileData.role || 'marketer'),
           sessionCount: sessionCount,
           lastLoginAt: serverTimestamp(),
           lastSeenAt: serverTimestamp(),
@@ -543,7 +543,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           storeName: customStoreName || (isOwnerAccount ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: isOwnerAccount ? 'super_admin' : 'marketer',
+          role: isOwnerAccount ? 'founder' : 'marketer',
           sessionCount: 1,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -635,7 +635,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               (founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
             city: 'القاهرة',
             preferredCurrency: 'EGP',
-            role: founder ? 'super_admin' : 'marketer',
+            role: founder ? 'founder' : 'marketer',
             sessionCount: 1,
           });
           setSessionData({
@@ -833,7 +833,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             (founder ? 'الإدارة العامة — رادار التاجر مصر' : 'مساحة المسوق — رادار'),
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: founder ? 'super_admin' : 'marketer',
+          role: founder ? 'founder' : 'marketer',
           sessionCount: 1,
         });
         setSessionData({
@@ -903,7 +903,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const { data, error } = await signUpWithSupabasePassword(cleanEmail, pass, {
         display_name: displayName,
         store_name: storeName,
-        role: isFounderEmail(cleanEmail) ? 'super_admin' : 'marketer',
+        role: isFounderEmail(cleanEmail) ? 'founder' : 'marketer',
       });
 
       if (error) {
@@ -939,7 +939,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           storeName,
           city: 'القاهرة',
           preferredCurrency: 'EGP',
-          role: founder ? 'super_admin' : 'marketer',
+          role: founder ? 'founder' : 'marketer',
           sessionCount: 1,
         });
         setSessionData({

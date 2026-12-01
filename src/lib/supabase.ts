@@ -341,11 +341,12 @@ export const TRADER_ALLOWED_COLUMNS = new Set([
   'destination_url',
   'store_url',
   'refresh_token',
+  'user_id',
 ]);
 
 /**
  * Strict whitelist cleaner for saving/updating a trader in Supabase.
- * - Uses ONLY: seller_name, email, phone, seller_id, platform, destination_url, store_url, refresh_token.
+ * - Uses ONLY: seller_name, email, phone, seller_id, platform, destination_url, store_url, refresh_token, user_id.
  * - Converts input named 'gmail' to 'email'.
  * - Converts 'name', 'seller', 'trader_name' to 'seller_name'.
  * - Never sends: gmail, name, seller, trader_name.
@@ -426,6 +427,12 @@ export function cleanTraderPayloadForInsert(raw: Record<string, any> | null | un
     if (token) {
       cleaned.refresh_token = token;
     }
+  }
+
+  // 9. user_id
+  if (raw.user_id) {
+    const uid = String(raw.user_id).trim();
+    if (uid) cleaned.user_id = uid;
   }
 
   // Strict whitelist cleaning: delete any key not in TRADER_ALLOWED_COLUMNS
@@ -2182,11 +2189,22 @@ class SupabaseQueryBuilder {
           if (!raw) continue;
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
+            const isFounder = activeEmail === FOUNDER_EMAIL;
             parsed.forEach(t => {
               if (!t || !t.id || seenIds.has(t.id) || deletedSet.has(String(t.id))) return;
               if (String(t.id).includes('star-steel')) return;
-              if (activeUid && t.user_id && t.user_id !== activeUid && !(activeEmail === FOUNDER_EMAIL && t.user_id === 'founder')) {
+              // Filter out any leftover demo or real-name records
+              if (
+                (t.seller_name && t.seller_name.includes('محمود سعيد')) ||
+                (t.email && t.email.includes('mahmeudsaid4')) ||
+                (t.gmail && t.gmail.includes('mahmeudsaid4')) ||
+                t.id === 'A37JIM7LHQI6IM'
+              ) {
                 return;
+              }
+              if (activeUid) {
+                const isOwnedByMe = t.user_id === activeUid || (isFounder && (t.user_id === 'founder' || !t.user_id));
+                if (!isOwnedByMe) return;
               }
               seenIds.add(t.id);
               owned.push(t);
@@ -2195,25 +2213,6 @@ class SupabaseQueryBuilder {
         } catch {}
       }
 
-      if (activeEmail === FOUNDER_EMAIL && !seenIds.has('A37JIM7LHQI6IM') && !deletedSet.has('A37JIM7LHQI6IM')) {
-        const mahmeudSaeed: Trader = {
-          id: 'A37JIM7LHQI6IM',
-          user_id: activeUid || 'founder',
-          seller_name: 'محمود سعيد',
-          email: 'mahmeudsaid4@gmail.com',
-          gmail: 'mahmeudsaid4@gmail.com',
-          phone: '+20 100 000 0000',
-          platform: 'amazon',
-          seller_id: 'A37JIM7LHQI6IM',
-          destination_url: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-          seller_link: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-          store_url: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-          storefront_link: 'https://www.amazon.eg/s?me=A37JIM7LHQI6IM',
-          status: 'active',
-          created_at: new Date().toISOString()
-        };
-        owned.push(mahmeudSaeed);
-      }
       return owned;
     };
 
@@ -2261,9 +2260,6 @@ class SupabaseQueryBuilder {
 
       if (this.selectFields.includes('traders')) {
         const traderMap = new Map<string, any>();
-        if (activeEmail === FOUNDER_EMAIL) {
-          traderMap.set('A37JIM7LHQI6IM', { seller_name: 'محمود سعيد' });
-        }
         try {
           readOwnedTraderRecords().forEach((t: any) => {
             if (t?.id && t?.seller_name) traderMap.set(t.id, { seller_name: t.seller_name });

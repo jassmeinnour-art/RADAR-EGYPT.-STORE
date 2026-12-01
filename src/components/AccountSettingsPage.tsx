@@ -656,7 +656,7 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
             </div>
           </div>
           <span className="text-xs font-black px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 self-start sm:self-center">
-            {isOwner ? 'المؤسس (Super Admin)' : 'مسوق معتمد'}
+            {isOwner ? 'المؤسس / Super Admin' : 'مسوق معتمد'}
           </span>
         </div>
 

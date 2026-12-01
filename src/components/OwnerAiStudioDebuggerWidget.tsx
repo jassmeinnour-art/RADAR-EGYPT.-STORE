@@ -57,8 +57,8 @@ export const OwnerAiStudioDebuggerWidget: React.FC<OwnerAiStudioDebuggerWidgetPr
   currentProduct,
   connectedPlatforms = [],
   unresolvedSyncErrors = [],
-  activeMerchantId = 'merchant-mahmeud-said',
-  activeMerchantName = 'متجر محمود سعيد (Mahmeud Said Store)',
+  activeMerchantId = '',
+  activeMerchantName = 'التاجر الحالي',
   onShowToast,
 }) => {
   const { user, profile, isDbConnected, isOwner } = useAuth();

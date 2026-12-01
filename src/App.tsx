@@ -108,9 +108,24 @@ const TAB_PRELOADERS: Partial<Record<WorkspaceTab, () => Promise<unknown>>> = {
   layout_settings: LayoutSettingsPage.preload,
   dark_palette_settings: DarkPaletteSettingsPage.preload,
   account_settings: AccountSettingsPage.preload,
+  founder_dashboard: OwnerDashboard.preload,
   help: HelpPage.preload,
   not_found: NotFoundPage.preload,
 };
+
+function SubscriptionsTabView({ onShowToast }: { onShowToast: (msg: string) => void }) {
+  const subscriptionState = useSubscription(null);
+  return (
+    <SubscriptionPlansModal
+      isOpen={true}
+      onClose={() => navigate('/')}
+      subscriptionState={subscriptionState}
+      userProfile={null}
+      onShowToast={onShowToast}
+      canDismiss={true}
+    />
+  );
+}
 
 function preloadFirstScreenComponents(tab: WorkspaceTab): void {
   Header.preload();
@@ -120,9 +135,9 @@ function preloadFirstScreenComponents(tab: WorkspaceTab): void {
 
 const DEFAULT_MODAL_TRADER: Trader = {
   id: DEFAULT_TRADER_ID,
-  user_id: 'founder',
-  seller_name: 'محمود سعيد',
-  email: 'mahmeudsaid4@gmail.com',
+  user_id: '',
+  seller_name: 'تاجر افتراضي',
+  email: '',
   phone: '',
   platform: 'amazon',
   status: 'active',
@@ -155,7 +170,6 @@ export default function App() {
     }
     return false;
   });
-  const [showOwnerDashboard, setShowOwnerDashboard] = useState(false);
   const [hasLazyLoadError, setHasLazyLoadError] = useState<boolean>(false);
   const [failedTabName, setFailedTabName] = useState<string | undefined>(undefined);
   const [mountDeferredOverlays, setMountDeferredOverlays] = useState(false);
@@ -214,10 +228,19 @@ export default function App() {
   }, [activeWorkspaceTab, isMaintenanceMode, showToast]);
 
   useEffect(() => {
-    if (!user || !isOwner) {
-      setShowOwnerDashboard(false);
+    if (!user || typeof window === 'undefined') return;
+    const rawPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    if (
+      rawPath === '/super-admin' ||
+      rawPath.startsWith('/super-admin/') ||
+      rawPath === '/superadmin' ||
+      rawPath === '/admin'
+    ) {
+      window.history.replaceState({}, '', '/founder');
+      setCurrentPathname('/founder');
+      setActiveWorkspaceTab('founder_dashboard');
     }
-  }, [user, isOwner]);
+  }, [user, currentPathname]);
 
   useEffect(() => {
     if (!user || isPerformanceMode) return;
@@ -367,11 +390,6 @@ export default function App() {
   }
 
   const resolveTabComponent = (tab: WorkspaceTab): React.ReactNode => {
-    if (showOwnerDashboard && isOwner) {
-      if (OwnerDashboard) return <OwnerDashboard />;
-      return <DashboardHome onShowToast={showToast} />;
-    }
-
     const traderDetailMatch = currentPathname.replace(/\/+$/, '').match(/^\/traders\/([^/]+)$/);
     const activeTraderDetailId = traderDetailMatch ? decodeURIComponent(traderDetailMatch[1]) : null;
 
@@ -417,21 +435,24 @@ export default function App() {
       layout_settings: <LayoutSettingsPage onShowToast={showToast} />,
       dark_palette_settings: <DarkPaletteSettingsPage onShowToast={showToast} />,
       account_settings: <AccountSettingsPage onShowToast={showToast} />,
-      subscriptions: (
-        <SubscriptionPlansModal
-          isOpen={true}
-          onClose={() => navigate('/')}
-          subscriptionState={useSubscription(null)}
-          userProfile={null}
-          onShowToast={showToast}
-          canDismiss={true}
-        />
-      ),
+      subscriptions: <SubscriptionsTabView onShowToast={showToast} />,
       founder_dashboard: isOwner ? (
-        <OwnerDashboard />
+        <OwnerDashboard currentPath={currentPathname} onShowToast={showToast} />
       ) : (
-        <div className="p-8 text-center" dir="rtl">
-          <h2 className="text-xl font-bold text-rose-400">عذراً، لوحة المؤسس مخصصة لمالكة النظام فقط (jassmeinnour@gmail.com)</h2>
+        <div className="p-8 text-center space-y-4" dir="rtl">
+          <h2 className="text-xl font-bold text-rose-400">
+            عذراً، لوحة المؤسس مخصصة لمالكة النظام فقط (jassmeinnour@gmail.com)
+          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveWorkspaceTab('home');
+              navigate('/');
+            }}
+            className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl cursor-pointer transition"
+          >
+            ارجع للرئيسية
+          </button>
         </div>
       ),
       amazon_callback: <AmazonCallbackPage onShowToast={showToast} />,
@@ -523,7 +544,6 @@ export default function App() {
             activeTab={activeWorkspaceTab}
             onSelectTab={(tab) => {
               setActiveWorkspaceTab(tab);
-              setShowOwnerDashboard(false);
               setIsSidebarOpen(false);
               if (typeof window !== 'undefined') {
                 const pathMap: Record<string, string> = {
@@ -545,6 +565,8 @@ export default function App() {
                   layout_settings: '/settings/layout',
                   dark_palette_settings: '/settings/dark-theme',
                   account_settings: '/settings',
+                  subscriptions: '/subscriptions',
+                  founder_dashboard: '/founder',
                   help: '/help',
                 };
                 if (pathMap[tab]) {
@@ -557,7 +579,8 @@ export default function App() {
             onOpenOwnerDashboard={() => {
               if (isOwner) {
                 OwnerDashboard.preload();
-                setShowOwnerDashboard(true);
+                setActiveWorkspaceTab('founder_dashboard');
+                navigate('/founder');
               }
             }}
             onOpenScanner={() => {
@@ -600,42 +623,40 @@ export default function App() {
             <ErrorBoundary silent fallback={null} sectionName="maintenance-banner">
               <MaintenanceModeBanner canManage={isOwner} onShowToast={showToast} />
             </ErrorBoundary>
-            {activeWorkspaceTab === 'home' && !showOwnerDashboard ? (
+            {activeWorkspaceTab === 'home' ? (
               <DashboardHome onShowToast={showToast} />
             ) : (
-              <TabTransitionContainer tabKey={showOwnerDashboard ? 'owner' : activeWorkspaceTab}>
+              <TabTransitionContainer tabKey={activeWorkspaceTab}>
                 <ErrorBoundary
                   sectionName={`tab-${activeWorkspaceTab}`}
                   sectionTitle={
-                    showOwnerDashboard
-                      ? 'لوحة إدارة المؤسس الشاملة'
-                      : (
-                          {
-                            home: 'الصفحة الرئيسية',
-                            dashboard: 'لوحة التحكم والعمليات',
-                            traders: 'إدارة التجار',
-                            products: 'كتالوج المنتجات والأسعار',
-                            merchants: 'كتالوج المنتجات والأسعار',
-                            inventory: 'إدارة المخزون',
-                            product_image_studio: 'استوديو صور المنتجات بالذكاء الاصطناعي',
-                            import_history: 'سجل عمليات الاستيراد',
-                            shipping: 'بوالص الشحن والفواتير',
-                            split_invoices: 'تقسيم البوالص',
-                            reports: 'التقارير والمؤشرات المالية',
-                            trending: 'التقارير والمؤشرات المالية',
-                            radar: 'رادار المنافسين ومقارنة الأسعار',
-                            auto_pricing: 'محرك التسعير الآلي',
-                            price_comparison: 'مقارنة الأسعار الذكية',
-                            watchlist: 'قائمة المتابعة وتنبيهات الأسعار',
-                            analytics: 'التحليلات السوقية الشاملة',
-                            platforms_guide: 'دليل ربط المنصات',
-                            traders_sync: 'مزامنة حسابات التجار',
-                            layout_settings: 'تخصيص الواجهة والترتيب',
-                            dark_palette_settings: 'تخصيص لوحة ألوان الوضع الليلي',
-                            account_settings: 'إعدادات الحساب والتنبيهات',
-                            help: 'مركز المساعدة والدعم الفني',
-                          }[activeWorkspaceTab] || `صفحة ${activeWorkspaceTab}`
-                        )
+                    {
+                      home: 'الصفحة الرئيسية',
+                      dashboard: 'لوحة التحكم والعمليات',
+                      traders: 'إدارة التجار',
+                      products: 'كتالوج المنتجات والأسعار',
+                      merchants: 'كتالوج المنتجات والأسعار',
+                      inventory: 'إدارة المخزون',
+                      product_image_studio: 'استوديو صور المنتجات بالذكاء الاصطناعي',
+                      import_history: 'سجل عمليات الاستيراد',
+                      shipping: 'بوالص الشحن والفواتير',
+                      split_invoices: 'تقسيم البوالص',
+                      reports: 'التقارير والمؤشرات المالية',
+                      trending: 'التقارير والمؤشرات المالية',
+                      radar: 'رادار المنافسين ومقارنة الأسعار',
+                      auto_pricing: 'محرك التسعير الآلي',
+                      price_comparison: 'مقارنة الأسعار الذكية',
+                      watchlist: 'قائمة المتابعة وتنبيهات الأسعار',
+                      analytics: 'التحليلات السوقية الشاملة',
+                      platforms_guide: 'دليل ربط المنصات',
+                      traders_sync: 'مزامنة حسابات التجار',
+                      layout_settings: 'تخصيص الواجهة والترتيب',
+                      dark_palette_settings: 'تخصيص لوحة ألوان الوضع الليلي',
+                      account_settings: 'إعدادات الحساب والتنبيهات',
+                      subscriptions: 'باقات الاشتراك والدفع',
+                      founder_dashboard: 'لوحة المؤسس / Super Admin',
+                      help: 'مركز المساعدة والدعم الفني',
+                    }[activeWorkspaceTab] || `صفحة ${activeWorkspaceTab}`
                   }
                   sectionDescription="تعذر تحميل محتوى هذه الصفحة بالكامل مؤقتاً. يمكنك إعادة المحاولة أو الانتقال لصفحة أخرى من القائمة الجانبية."
                 >
@@ -711,7 +732,6 @@ export default function App() {
               onNavigate={(tab) => {
                 setHasLazyLoadError(false);
                 setActiveWorkspaceTab(tab);
-                setShowOwnerDashboard(false);
                 if (typeof window !== 'undefined') {
                   const pathMap: Record<string, string> = {
                     home: '/',
@@ -732,6 +752,8 @@ export default function App() {
                     layout_settings: '/settings/layout',
                     dark_palette_settings: '/settings/dark-theme',
                     account_settings: '/settings',
+                    subscriptions: '/subscriptions',
+                    founder_dashboard: '/founder',
                     help: '/help',
                   };
                   if (pathMap[tab]) {
@@ -752,7 +774,6 @@ export default function App() {
           onSelectTab={(tab) => {
             setHasLazyLoadError(false);
             setActiveWorkspaceTab(tab);
-            setShowOwnerDashboard(false);
             setIsSidebarOpen(false);
             setCurrentPathname(resolveTabToPath(tab));
           }}

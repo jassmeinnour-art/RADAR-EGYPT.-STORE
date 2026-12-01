@@ -66,11 +66,11 @@ export const AUTHENTIC_AMAZON_EG_ASIN_SPECS_ARRAY: ProductData[] = [
     merchantOffers: [
       {
         id: 'off-b09mdesk01-amz',
-        merchantName: 'متجر محمود سعيد (Amazon.eg Seller)',
+        merchantName: 'متجر أمازون النشط (Amazon.eg Seller)',
         storeType: 'online',
         platform: 'amazon_eg',
         platformName: 'أمازون مصر',
-        sellerName: 'متجر محمود سعيد',
+        sellerName: 'البائع النشط',
         price: 2650,
         currency: 'EGP',
         rating: 4.8,
@@ -153,10 +153,10 @@ export const AUTHENTIC_AMAZON_EG_ASIN_SPECS_ARRAY: ProductData[] = [
     ],
     priceHistory: [
       { date: 'منذ 7 أيام', price: 2720, merchant: 'Cairo Metal Furniture' },
-      { date: 'اليوم', price: 2650, merchant: 'متجر محمود سعيد (Amazon.eg)' }
+      { date: 'اليوم', price: 2650, merchant: 'البائع النشط (Amazon.eg)' }
     ],
-    merchantId: 'merchant-mahmeud-said',
-    merchantStoreName: 'متجر محمود سعيد (Mahmeud Said Store)',
+    merchantId: '',
+    merchantStoreName: 'متجر التاجر',
     merchantSynced: true,
     isUserImported: true,
     syncedAt: new Date().toISOString()
