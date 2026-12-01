@@ -17,8 +17,6 @@ import { MaintenanceModeBanner } from './components/MaintenanceModeControl';
 import { useMaintenanceMode, MAINTENANCE_MODE_BLOCK_MESSAGE } from './utils/maintenanceMode';
 import { multiTenantDb, type Trader } from './lib/supabase';
 import { DEFAULT_TRADER_ID } from './utils/sellerCentralExcelImporter';
-import { useSubscription } from './hooks/useSubscription';
-import { SubscriptionPlansModal } from './components/SubscriptionPlansModal';
 
 export type { WorkspaceTab };
 
@@ -79,6 +77,7 @@ const TraderStoreSyncManager = lazyWithPreload(() => import('./components/Trader
 const LayoutSettingsPage = lazyWithPreload(() => import('./components/LayoutSettingsPage'));
 const DarkPaletteSettingsPage = lazyWithPreload(() => import('./components/DarkPaletteSettingsPage'));
 const AccountSettingsPage = lazyWithPreload(() => import('./components/AccountSettingsPage'));
+const SubscriptionsPage = lazyWithPreload(() => import('./components/SubscriptionsPage'));
 const HelpPage = lazyWithPreload(() => import('./components/HelpPage'));
 const WatchlistManager = lazyWithPreload(() => import('./components/WatchlistManager'));
 const ProductImageStudio = lazyWithPreload(() => import('./components/ProductImageStudio'));
@@ -108,24 +107,11 @@ const TAB_PRELOADERS: Partial<Record<WorkspaceTab, () => Promise<unknown>>> = {
   layout_settings: LayoutSettingsPage.preload,
   dark_palette_settings: DarkPaletteSettingsPage.preload,
   account_settings: AccountSettingsPage.preload,
+  subscriptions: SubscriptionsPage.preload,
   founder_dashboard: OwnerDashboard.preload,
   help: HelpPage.preload,
   not_found: NotFoundPage.preload,
 };
-
-function SubscriptionsTabView({ onShowToast }: { onShowToast: (msg: string) => void }) {
-  const subscriptionState = useSubscription(null);
-  return (
-    <SubscriptionPlansModal
-      isOpen={true}
-      onClose={() => navigate('/')}
-      subscriptionState={subscriptionState}
-      userProfile={null}
-      onShowToast={onShowToast}
-      canDismiss={true}
-    />
-  );
-}
 
 function preloadFirstScreenComponents(tab: WorkspaceTab): void {
   Header.preload();
@@ -435,7 +421,7 @@ export default function App() {
       layout_settings: <LayoutSettingsPage onShowToast={showToast} />,
       dark_palette_settings: <DarkPaletteSettingsPage onShowToast={showToast} />,
       account_settings: <AccountSettingsPage onShowToast={showToast} />,
-      subscriptions: <SubscriptionsTabView onShowToast={showToast} />,
+      subscriptions: <SubscriptionsPage onShowToast={showToast} />,
       founder_dashboard: isOwner ? (
         <OwnerDashboard currentPath={currentPathname} onShowToast={showToast} />
       ) : (
@@ -603,7 +589,7 @@ export default function App() {
       </ErrorBoundary>
 
       <div
-        className={`transition-[padding] duration-200 ${
+        className={`min-w-0 transition-[padding] duration-200 ${
           isSidebarCollapsed ? 'lg:pr-[72px]' : 'lg:pr-[264px]'
         }`}
       >
@@ -619,7 +605,7 @@ export default function App() {
         </ErrorBoundary>
 
         <PullToRefresh onRefresh={handlePullToRefresh} disabled={isMaintenanceMode}>
-          <main className="w-full p-4 md:p-6 lg:p-8">
+          <main className="w-full min-w-0 overflow-x-hidden p-4 md:p-6 lg:p-8">
             <ErrorBoundary silent fallback={null} sectionName="maintenance-banner">
               <MaintenanceModeBanner canManage={isOwner} onShowToast={showToast} />
             </ErrorBoundary>
