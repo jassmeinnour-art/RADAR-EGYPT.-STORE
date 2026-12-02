@@ -21,16 +21,7 @@ export default defineConfig({
     sourcemap: false,
     cssMinify: true,
     chunkSizeWarningLimit: 1500,
-    minify: 'terser',
-    terserOptions: {
-      compress: {
-        passes: 2,
-        drop_debugger: true,
-      },
-      format: {
-        comments: false,
-      },
-    },
+    minify: 'esbuild',
     rollupOptions: {
       output: {
         manualChunks(id) {
