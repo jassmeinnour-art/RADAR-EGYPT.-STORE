@@ -51,16 +51,21 @@ import {
   ACCEPTED_IMPORT_EXTENSIONS,
   COMPETITOR_UNAVAILABLE_LINK_SP_API_MESSAGE,
   IMPORT_BUTTON_LABEL,
+  NOON_IMPORT_BUTTON_LABEL,
+  JUMIA_IMPORT_BUTTON_LABEL,
   MISSING_CATALOG_FIELDS_LINK_SP_API_MESSAGE,
   NO_TRADER_SELECTED_ERROR,
   RADAR_COMPETITOR_PRICES_UPDATED_EVENT,
   SellerCentralImportPreview,
   buildAmazonAsinImageUrl,
   getTraderAmazonConnection,
+  getTraderNoonConnection,
+  getTraderJumiaConnection,
   isAmazonSpApiConfigured,
   mergeCompetitorPricesOntoProducts,
   previewSellerCentralFile,
   sanitizeProductPullError,
+  normalizePlatformKey,
 } from '../utils/sellerCentralExcelImporter';
 
 interface ProductsPageProps {
@@ -677,7 +682,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
       price: parseFloat(newPrice) || 0,
       stock: parseInt(newStock, 10) || 0,
       trader_id: targetTrader,
-      platform: 'amazon',
+      platform: newPlatform || urlPlatform || 'amazon',
       status: 'active',
     };
 
@@ -974,7 +979,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
             ) : (
               <FileSpreadsheet className="w-4 h-4" />
             )}
-            <span>{isImportingExcel ? 'جاري قراءة الملف...' : IMPORT_BUTTON_LABEL}</span>
+            <span>
+              {isImportingExcel
+                ? 'جاري قراءة الملف...'
+                : normalizePlatformKey(urlPlatform || '') === 'noon'
+                ? NOON_IMPORT_BUTTON_LABEL
+                : normalizePlatformKey(urlPlatform || '') === 'jumia'
+                ? JUMIA_IMPORT_BUTTON_LABEL
+                : IMPORT_BUTTON_LABEL}
+            </span>
           </button>
           <button
             type="button"
@@ -1262,8 +1275,15 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
         <FetchProductsModal
           trader={modalTargetTrader}
           isOpen={isFetchModalOpen}
+          platformOverride={urlPlatform || undefined}
           initialPreview={pendingImportPreview}
-          autoStartSpApi={Boolean(getTraderAmazonConnection(modalTargetTrader).refreshToken)}
+          autoStartSpApi={Boolean(
+            normalizePlatformKey(urlPlatform || modalTargetTrader.platform || 'amazon') === 'noon'
+              ? getTraderNoonConnection(modalTargetTrader).noonApiToken
+              : normalizePlatformKey(urlPlatform || modalTargetTrader.platform || 'amazon') === 'jumia'
+              ? getTraderJumiaConnection(modalTargetTrader).jumiaApiKey
+              : getTraderAmazonConnection(modalTargetTrader).refreshToken
+          )}
           onClose={() => {
             setIsFetchModalOpen(false);
             setPendingImportPreview(null);

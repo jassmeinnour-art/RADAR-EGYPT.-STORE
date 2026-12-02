@@ -17,6 +17,10 @@ export interface Trader {
   seller_id?: string;
   refresh_token?: string;
   amazon_refresh_token?: string;
+  noon_seller_id?: string;
+  noon_api_token?: string;
+  jumia_seller_id?: string;
+  jumia_api_key?: string;
   seller_link?: string;
   destination_url?: string;
   storefront_link?: string;
@@ -346,6 +350,11 @@ export const TRADER_ALLOWED_COLUMNS = new Set([
   'destination_url',
   'store_url',
   'refresh_token',
+  'amazon_refresh_token',
+  'noon_seller_id',
+  'noon_api_token',
+  'jumia_seller_id',
+  'jumia_api_key',
   'user_id',
 ]);
 
@@ -422,16 +431,46 @@ export function cleanTraderPayloadForInsert(raw: Record<string, any> | null | un
     if (store) cleaned.store_url = store;
   }
 
-  // 8. refresh_token - resolved from refresh_token, amazon_refresh_token, api_keys
-  if (raw.refresh_token === null) {
-    cleaned.refresh_token = null;
+  // 8. Platform-specific API keys (strictly isolated per platform, never mixed across platforms)
+  if (raw.amazon_refresh_token === null || raw.refresh_token === null) {
+    if (raw.amazon_refresh_token === null) cleaned.amazon_refresh_token = null;
+    if (raw.refresh_token === null) cleaned.refresh_token = null;
   } else {
-    const token = String(
-      raw.refresh_token || raw.amazon_refresh_token || raw.api_keys?.amazon?.refreshToken || ''
+    const amazonToken = String(
+      raw.amazon_refresh_token || raw.refresh_token || raw.api_keys?.amazon?.refreshToken || ''
     ).trim();
-    if (token) {
-      cleaned.refresh_token = token;
+    if (amazonToken) {
+      cleaned.amazon_refresh_token = amazonToken;
+      cleaned.refresh_token = amazonToken;
     }
+  }
+
+  if (raw.noon_seller_id === null) {
+    cleaned.noon_seller_id = null;
+  } else if (raw.noon_seller_id !== undefined) {
+    const noonSeller = String(raw.noon_seller_id || '').trim();
+    if (noonSeller) cleaned.noon_seller_id = noonSeller;
+  }
+
+  if (raw.noon_api_token === null) {
+    cleaned.noon_api_token = null;
+  } else {
+    const noonToken = String(raw.noon_api_token || raw.api_keys?.noon?.apiToken || '').trim();
+    if (noonToken) cleaned.noon_api_token = noonToken;
+  }
+
+  if (raw.jumia_seller_id === null) {
+    cleaned.jumia_seller_id = null;
+  } else if (raw.jumia_seller_id !== undefined) {
+    const jumiaSeller = String(raw.jumia_seller_id || '').trim();
+    if (jumiaSeller) cleaned.jumia_seller_id = jumiaSeller;
+  }
+
+  if (raw.jumia_api_key === null) {
+    cleaned.jumia_api_key = null;
+  } else {
+    const jumiaKey = String(raw.jumia_api_key || raw.api_keys?.jumia?.apiKey || '').trim();
+    if (jumiaKey) cleaned.jumia_api_key = jumiaKey;
   }
 
   // 9. user_id

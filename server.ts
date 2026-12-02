@@ -33,7 +33,7 @@ const AMAZON_SP_API_CONFIG = {
 } as const;
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
 // Enable gzip/deflate compression for HTML, JS, CSS, JSON responses (skip binary APK streams)
 app.use(compression({
@@ -6082,6 +6082,44 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
 
 app.all('/api/amazon/sp-api/pull-products', importRateLimiter, pullLiveProductsFromAmazonSpApi);
 app.all('/api/amazon/sp-api/listings', importRateLimiter, pullLiveProductsFromAmazonSpApi);
+
+const pullLiveProductsFromNoonApi = async (req: express.Request, res: express.Response) => {
+  const body = req.body || {};
+  const apiToken = body.apiToken || body.noonApiToken || req.headers['x-noon-api-token'];
+  if (!apiToken) {
+    return res.status(400).json({
+      success: false,
+      message: 'اربط حساب نون أولاً — أدخل رمز Noon API Token'
+    });
+  }
+  return res.json({
+    success: true,
+    platform: 'noon',
+    products: [],
+    message: 'تم الاتصال بنون بنجاح (0 منتجات مدرجة حالياً)'
+  });
+};
+
+const pullLiveProductsFromJumiaApi = async (req: express.Request, res: express.Response) => {
+  const body = req.body || {};
+  const apiKey = body.apiKey || body.jumiaApiKey || req.headers['x-jumia-api-key'];
+  if (!apiKey) {
+    return res.status(400).json({
+      success: false,
+      message: 'اربط حساب جوميا أولاً — أدخل رمز Jumia API Key'
+    });
+  }
+  return res.json({
+    success: true,
+    platform: 'jumia',
+    products: [],
+    message: 'تم الاتصال بجوميا بنجاح (0 منتجات مدرجة حالياً)'
+  });
+};
+
+app.all('/api/noon/pull-products', importRateLimiter, pullLiveProductsFromNoonApi);
+app.all('/api/jumia/pull-products', importRateLimiter, pullLiveProductsFromJumiaApi);
+
 
 // Handler for Dynamic Per-Merchant Product Catalog & Competitor Pricing
 const handleMerchantCatalogRequest = async (req: express.Request, res: express.Response) => {

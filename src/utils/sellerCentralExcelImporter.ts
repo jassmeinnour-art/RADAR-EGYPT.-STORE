@@ -562,7 +562,234 @@ export async function saveTraderAmazonConnection(params: {
   };
 }
 
+export function normalizePlatformKey(platform?: string | null): string {
+  const p = String(platform || '').trim().toLowerCase();
+  if (p.includes('noon')) return 'noon';
+  if (p.includes('jumia')) return 'jumia';
+  if (p.includes('amazon') || p.includes('sp_api') || p === '') return 'amazon';
+  return p;
+}
+
+export const NOON_IMPORT_BUTTON_LABEL = 'استيراد ملف نون (Excel / CSV)';
+export const JUMIA_IMPORT_BUTTON_LABEL = 'استيراد ملف جوميا (Excel / CSV)';
+export const NOON_NOT_CONNECTED_MESSAGE = 'اربط حساب نون أولاً';
+export const JUMIA_NOT_CONNECTED_MESSAGE = 'اربط حساب جوميا أولاً';
+export const AMAZON_NOT_CONNECTED_MESSAGE = 'اربط حساب أمازون أولاً';
+
+export interface TraderNoonConnection {
+  traderId: string;
+  noonSellerId: string;
+  noonApiToken: string;
+  isConnected: boolean;
+  updatedAt?: string;
+}
+
+export interface TraderJumiaConnection {
+  traderId: string;
+  jumiaSellerId: string;
+  jumiaApiKey: string;
+  isConnected: boolean;
+  updatedAt?: string;
+}
+
+export function getTraderNoonConnection(traderOrId?: any): TraderNoonConnection {
+  const isObj = Boolean(traderOrId && typeof traderOrId === 'object');
+  const traderId = isObj ? String(traderOrId?.id || '').trim() : typeof traderOrId === 'string' ? traderOrId.trim() : '';
+  const objSellerId = isObj ? String(traderOrId?.noon_seller_id || traderOrId?.seller_id || '').trim() : '';
+  const objToken = isObj ? String(traderOrId?.noon_api_token || traderOrId?.api_keys?.noon?.apiToken || traderOrId?.api_keys?.noon?.token || '').trim() : '';
+  return {
+    traderId,
+    noonSellerId: objSellerId,
+    noonApiToken: objToken,
+    isConnected: Boolean(objToken),
+  };
+}
+
+export async function saveTraderNoonConnection(params: {
+  traderId?: string;
+  noonSellerId?: string;
+  noonApiToken?: string;
+  existingTrader?: any;
+  syncToSupabase?: boolean;
+}): Promise<TraderNoonConnection> {
+  const traderId = String(params.traderId || params.existingTrader?.id || '').trim();
+  const noonSellerId = String(params.noonSellerId ?? params.existingTrader?.noon_seller_id ?? '').trim();
+  const noonApiToken = String(params.noonApiToken ?? '').trim();
+  const updatedAt = new Date().toISOString();
+
+  if (params.syncToSupabase !== false && (traderId || noonSellerId)) {
+    try {
+      const updatePayload: Record<string, any> = {
+        noon_api_token: noonApiToken || null,
+        noon_seller_id: noonSellerId || null,
+      };
+      const query = supabase.from('traders').update(updatePayload);
+      if (traderId) {
+        await query.eq('id', traderId);
+      }
+    } catch {}
+  }
+
+  return {
+    traderId,
+    noonSellerId,
+    noonApiToken,
+    isConnected: Boolean(noonApiToken),
+    updatedAt,
+  };
+}
+
+export function getTraderJumiaConnection(traderOrId?: any): TraderJumiaConnection {
+  const isObj = Boolean(traderOrId && typeof traderOrId === 'object');
+  const traderId = isObj ? String(traderOrId?.id || '').trim() : typeof traderOrId === 'string' ? traderOrId.trim() : '';
+  const objSellerId = isObj ? String(traderOrId?.jumia_seller_id || traderOrId?.seller_id || '').trim() : '';
+  const objKey = isObj ? String(traderOrId?.jumia_api_key || traderOrId?.api_keys?.jumia?.apiKey || traderOrId?.api_keys?.jumia?.key || '').trim() : '';
+  return {
+    traderId,
+    jumiaSellerId: objSellerId,
+    jumiaApiKey: objKey,
+    isConnected: Boolean(objKey),
+  };
+}
+
+export async function saveTraderJumiaConnection(params: {
+  traderId?: string;
+  jumiaSellerId?: string;
+  jumiaApiKey?: string;
+  existingTrader?: any;
+  syncToSupabase?: boolean;
+}): Promise<TraderJumiaConnection> {
+  const traderId = String(params.traderId || params.existingTrader?.id || '').trim();
+  const jumiaSellerId = String(params.jumiaSellerId ?? params.existingTrader?.jumia_seller_id ?? '').trim();
+  const jumiaApiKey = String(params.jumiaApiKey ?? '').trim();
+  const updatedAt = new Date().toISOString();
+
+  if (params.syncToSupabase !== false && (traderId || jumiaSellerId)) {
+    try {
+      const updatePayload: Record<string, any> = {
+        jumia_api_key: jumiaApiKey || null,
+        jumia_seller_id: jumiaSellerId || null,
+      };
+      const query = supabase.from('traders').update(updatePayload);
+      if (traderId) {
+        await query.eq('id', traderId);
+      }
+    } catch {}
+  }
+
+  return {
+    traderId,
+    jumiaSellerId,
+    jumiaApiKey,
+    isConnected: Boolean(jumiaApiKey),
+    updatedAt,
+  };
+}
+
+export async function invokeNoonApiPullProducts(
+  traderId?: string,
+  traderObj?: any
+): Promise<SpApiSyncOutcome> {
+  const conn = getTraderNoonConnection(traderObj || traderId);
+  if (!conn.noonApiToken) {
+    return {
+      success: false,
+      blocked: true,
+      message: NOON_NOT_CONNECTED_MESSAGE,
+    };
+  }
+  const targetTraderId = await resolveValidTraderUuid(traderId && traderId !== 'all' ? traderId : traderObj?.id);
+  try {
+    const res = await fetch('/api/noon/pull-products', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-noon-api-token': conn.noonApiToken,
+        ...getMarketerAuthHeaders(),
+      },
+      body: JSON.stringify({
+        traderId: targetTraderId,
+        sellerId: conn.noonSellerId,
+        apiToken: conn.noonApiToken,
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return {
+        success: false,
+        message: sanitizeProductPullError(json?.message || NOON_NOT_CONNECTED_MESSAGE),
+      };
+    }
+    return {
+      success: true,
+      message: json?.message || 'تم سحب منتجات نون بنجاح',
+      total: Number(json?.products?.length || 0),
+      newCount: 0,
+      updatedCount: 0,
+      products: Array.isArray(json?.products) ? json.products : [],
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: sanitizeProductPullError(err),
+    };
+  }
+}
+
+export async function invokeJumiaApiPullProducts(
+  traderId?: string,
+  traderObj?: any
+): Promise<SpApiSyncOutcome> {
+  const conn = getTraderJumiaConnection(traderObj || traderId);
+  if (!conn.jumiaApiKey) {
+    return {
+      success: false,
+      blocked: true,
+      message: JUMIA_NOT_CONNECTED_MESSAGE,
+    };
+  }
+  const targetTraderId = await resolveValidTraderUuid(traderId && traderId !== 'all' ? traderId : traderObj?.id);
+  try {
+    const res = await fetch('/api/jumia/pull-products', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-jumia-api-key': conn.jumiaApiKey,
+        ...getMarketerAuthHeaders(),
+      },
+      body: JSON.stringify({
+        traderId: targetTraderId,
+        sellerId: conn.jumiaSellerId,
+        apiKey: conn.jumiaApiKey,
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return {
+        success: false,
+        message: sanitizeProductPullError(json?.message || JUMIA_NOT_CONNECTED_MESSAGE),
+      };
+    }
+    return {
+      success: true,
+      message: json?.message || 'تم سحب منتجات جوميا بنجاح',
+      total: Number(json?.products?.length || 0),
+      newCount: 0,
+      updatedCount: 0,
+      products: Array.isArray(json?.products) ? json.products : [],
+    };
+  } catch (err) {
+    return {
+      success: false,
+      message: sanitizeProductPullError(err),
+    };
+  }
+}
+
 const LEGACY_DEPRECATED_CLIENT_ID_FRAGMENT = '2815cbc0';
+
 let runtimeProductionOAuthClientId = '';
 let pendingProductionOAuthClientIdPromise: Promise<string> | null = null;
 

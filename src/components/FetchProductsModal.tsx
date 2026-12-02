@@ -15,6 +15,7 @@ import {
   Zap,
   Package,
   Copy,
+  Save,
 } from 'lucide-react';
 import { Trader } from '../lib/supabase';
 import { ImportRowErrorDetail } from '../utils/importHistoryService';
@@ -40,6 +41,17 @@ import {
   previewSellerCentralFile,
   sanitizeProductPullError,
   buildMerchantAmazonAuthorizeUrl,
+  normalizePlatformKey,
+  NOON_IMPORT_BUTTON_LABEL,
+  JUMIA_IMPORT_BUTTON_LABEL,
+  NOON_NOT_CONNECTED_MESSAGE,
+  JUMIA_NOT_CONNECTED_MESSAGE,
+  getTraderNoonConnection,
+  saveTraderNoonConnection,
+  invokeNoonApiPullProducts,
+  getTraderJumiaConnection,
+  saveTraderJumiaConnection,
+  invokeJumiaApiPullProducts,
 } from '../utils/sellerCentralExcelImporter';
 
 interface FetchProductsModalProps {
@@ -58,6 +70,7 @@ interface FetchProductsModalProps {
   }) => void;
   initialPreview?: SellerCentralImportPreview | null;
   autoStartSpApi?: boolean;
+  platformOverride?: string;
 }
 
 export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
@@ -68,6 +81,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
   onSyncCompleted,
   initialPreview = null,
   autoStartSpApi = false,
+  platformOverride,
 }) => {
   const { isMaintenanceMode } = useMaintenanceMode();
   const [isFetching, setIsFetching] = useState(false);
@@ -93,18 +107,33 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoTriggeredKeyRef = useRef<string | null>(null);
 
+  const activePlatform = normalizePlatformKey(platformOverride || trader?.platform || 'amazon');
+
   const rawTraderId = String(trader?.id || '').trim();
   const targetTraderId =
     rawTraderId && !['all', 'null', 'undefined'].includes(rawTraderId.toLowerCase())
       ? rawTraderId
       : '';
+
+  // Amazon connection
   const traderConn = getTraderAmazonConnection(trader);
   const spApiSettings = getAmazonSpApiSettings();
-  const hasRefreshToken = Boolean(traderConn.refreshToken);
-  const spApiReady = hasRefreshToken || isAmazonSpApiConfigured(undefined, trader);
-  const resolvedSellerId =
-    traderConn.sellerId || String(trader?.seller_id || targetTraderId || '').trim();
+  const hasAmazonToken = Boolean(traderConn.refreshToken);
+  const spApiReady = hasAmazonToken || isAmazonSpApiConfigured(undefined, trader);
+  const resolvedAmazonSellerId = traderConn.sellerId || String(trader?.seller_id || targetTraderId || '').trim();
   const resolvedMarketplaceId = spApiSettings.marketplaceId || DEFAULT_MARKETPLACE_ID;
+
+  // Noon connection
+  const noonConn = getTraderNoonConnection(trader);
+  const [noonSellerIdInput, setNoonSellerIdInput] = useState(noonConn.noonSellerId || trader.noon_seller_id || '');
+  const [noonTokenInput, setNoonTokenInput] = useState(noonConn.noonApiToken || trader.noon_api_token || '');
+  const [isSavingNoon, setIsSavingNoon] = useState(false);
+
+  // Jumia connection
+  const jumiaConn = getTraderJumiaConnection(trader);
+  const [jumiaSellerIdInput, setJumiaSellerIdInput] = useState(jumiaConn.jumiaSellerId || trader.jumia_seller_id || '');
+  const [jumiaKeyInput, setJumiaKeyInput] = useState(jumiaConn.jumiaApiKey || trader.jumia_api_key || '');
+  const [isSavingJumia, setIsSavingJumia] = useState(false);
 
   useEffect(() => {
     setPreviewData(initialPreview || null);
@@ -116,6 +145,10 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
     setCompetitorSyncStatus(null);
     setLastImportErrors([]);
     setLastImportFileName(undefined);
+    setNoonSellerIdInput(getTraderNoonConnection(trader).noonSellerId || trader.noon_seller_id || '');
+    setNoonTokenInput(getTraderNoonConnection(trader).noonApiToken || trader.noon_api_token || '');
+    setJumiaSellerIdInput(getTraderJumiaConnection(trader).jumiaSellerId || trader.jumia_seller_id || '');
+    setJumiaKeyInput(getTraderJumiaConnection(trader).jumiaApiKey || trader.jumia_api_key || '');
     if (!isOpen) {
       autoTriggeredKeyRef.current = null;
     }
@@ -139,15 +172,35 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
     setImportMessage(null);
     setPulledProducts([]);
 
-    if (!spApiReady) {
-      setFetchError(DIRECT_FETCH_BLOCKED_MESSAGE);
-      onShowToast?.(DIRECT_FETCH_BLOCKED_MESSAGE);
-      return;
-    }
-
     setIsFetching(true);
     try {
-      const outcome = await invokeAmazonSpApiSyncEdgeFunction(targetTraderId, trader);
+      let outcome: any;
+      if (activePlatform === 'noon') {
+        if (!noonTokenInput.trim()) {
+          setFetchError(NOON_NOT_CONNECTED_MESSAGE);
+          onShowToast?.(NOON_NOT_CONNECTED_MESSAGE);
+          setIsFetching(false);
+          return;
+        }
+        outcome = await invokeNoonApiPullProducts(targetTraderId, { ...trader, noon_api_token: noonTokenInput.trim() });
+      } else if (activePlatform === 'jumia') {
+        if (!jumiaKeyInput.trim()) {
+          setFetchError(JUMIA_NOT_CONNECTED_MESSAGE);
+          onShowToast?.(JUMIA_NOT_CONNECTED_MESSAGE);
+          setIsFetching(false);
+          return;
+        }
+        outcome = await invokeJumiaApiPullProducts(targetTraderId, { ...trader, jumia_api_key: jumiaKeyInput.trim() });
+      } else {
+        if (!spApiReady) {
+          setFetchError(DIRECT_FETCH_BLOCKED_MESSAGE);
+          onShowToast?.(DIRECT_FETCH_BLOCKED_MESSAGE);
+          setIsFetching(false);
+          return;
+        }
+        outcome = await invokeAmazonSpApiSyncEdgeFunction(targetTraderId, trader);
+      }
+
       if (!outcome.success) {
         const cleanMsg = sanitizeProductPullError(outcome.message);
         setFetchError(cleanMsg);
@@ -183,11 +236,11 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
   };
 
   useEffect(() => {
-    const autoKey = `${targetTraderId}:${hasRefreshToken}`;
+    const autoKey = `${targetTraderId}:${activePlatform}:${hasAmazonToken || Boolean(noonTokenInput) || Boolean(jumiaKeyInput)}`;
     if (
       isOpen &&
       autoStartSpApi &&
-      hasRefreshToken &&
+      (hasAmazonToken || (activePlatform === 'noon' && noonTokenInput) || (activePlatform === 'jumia' && jumiaKeyInput)) &&
       !initialPreview &&
       autoTriggeredKeyRef.current !== autoKey
     ) {
@@ -195,7 +248,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
       void handleStartFetch();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, autoStartSpApi, hasRefreshToken, targetTraderId, initialPreview]);
+  }, [isOpen, autoStartSpApi, hasAmazonToken, noonTokenInput, jumiaKeyInput, targetTraderId, activePlatform, initialPreview]);
 
   if (!isOpen) return null;
 
@@ -229,7 +282,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
       const preview = await previewSellerCentralFile(
         file,
         targetTraderId,
-        trader.platform || 'amazon'
+        activePlatform
       );
       setPreviewData({
         ...preview,
@@ -312,13 +365,21 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
       <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-3xl w-full p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-4 pb-3 border-b border-slate-800">
           <h3 className="text-lg font-black text-white flex items-center gap-2">
-            {hasRefreshToken ? (
+            {activePlatform === 'noon' ? (
+              <Store className="w-5 h-5 text-yellow-400" />
+            ) : activePlatform === 'jumia' ? (
+              <Store className="w-5 h-5 text-orange-400" />
+            ) : hasAmazonToken ? (
               <Zap className="w-5 h-5 text-amber-400" />
             ) : (
               <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
             )}
             <span>
-              {hasRefreshToken
+              {activePlatform === 'noon'
+                ? 'سحب منتجات نون'
+                : activePlatform === 'jumia'
+                ? 'سحب منتجات جوميا'
+                : hasAmazonToken
                 ? 'سحب المنتجات مباشرة من Amazon SP-API'
                 : 'سحب المنتجات أو استيراد ملف أمازون (TXT / Excel / CSV)'}
             </span>
@@ -334,7 +395,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
         </div>
 
         <div className="space-y-4 text-slate-300 text-xs">
-          {/* Trader Info Summary (Display Only — No Amazon Login/Password) */}
+          {/* Trader Info Summary */}
           <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-2xl grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div className="flex items-center gap-2">
               <Store className="w-4 h-4 text-amber-400 shrink-0" />
@@ -343,22 +404,198 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
             </div>
             <div className="flex items-center gap-2">
               <Key className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="font-bold text-slate-400">Seller ID:</span>
+              <span className="font-bold text-slate-400">
+                {activePlatform === 'noon' ? 'Noon Seller ID:' : activePlatform === 'jumia' ? 'Jumia Seller ID:' : 'Seller ID:'}
+              </span>
               <span className="font-mono font-bold text-amber-300" dir="ltr">
-                {resolvedSellerId}
+                {activePlatform === 'noon' ? noonSellerIdInput || trader.noon_seller_id || targetTraderId : activePlatform === 'jumia' ? jumiaSellerIdInput || trader.jumia_seller_id || targetTraderId : resolvedAmazonSellerId}
               </span>
             </div>
             <div className="flex items-center gap-2">
               <Mail className="w-4 h-4 text-sky-400 shrink-0" />
-              <span className="font-bold text-slate-400">البريد (للعرض):</span>
+              <span className="font-bold text-slate-400">البريد:</span>
               <span className="font-mono text-slate-200 truncate" dir="ltr">
                 {traderGmail || 'غير محدد'}
               </span>
             </div>
           </div>
 
-          {/* Live SP-API Pull Panel when Refresh Token exists */}
-          {hasRefreshToken && (
+          {/* Platform Specific Pull Card / Panel */}
+          {activePlatform === 'noon' && (
+            <div className="p-4 bg-yellow-500/10 border border-yellow-500/40 rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-black text-yellow-300 flex items-center gap-2">
+                  <span>سحب منتجات نون</span>
+                </h4>
+                <span className={`text-[11px] font-black px-2.5 py-1 rounded-lg border ${noonTokenInput ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35' : 'bg-rose-500/20 text-rose-300 border-rose-500/35'}`}>
+                  {noonTokenInput ? 'حساب نون مربوط ✓' : NOON_NOT_CONNECTED_MESSAGE}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">Noon Seller ID</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={noonSellerIdInput}
+                    onChange={(e) => setNoonSellerIdInput(e.target.value)}
+                    placeholder="noon_seller_xyz"
+                    className="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-yellow-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">Noon API Token</label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={noonTokenInput}
+                    onChange={(e) => setNoonTokenInput(e.target.value)}
+                    placeholder="noon_token_..."
+                    className="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-yellow-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setIsSavingNoon(true);
+                    try {
+                      await saveTraderNoonConnection({
+                        traderId: targetTraderId,
+                        noonSellerId: noonSellerIdInput.trim(),
+                        noonApiToken: noonTokenInput.trim(),
+                        existingTrader: trader,
+                      });
+                      onShowToast?.('✅ تم حفظ مفاتيح نون بنجاح');
+                    } catch (err: any) {
+                      onShowToast?.(`❌ فشل حفظ مفاتيح نون: ${err?.message || err}`);
+                    } finally {
+                      setIsSavingNoon(false);
+                    }
+                  }}
+                  disabled={isSavingNoon}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-yellow-300 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSavingNoon ? 'جاري الحفظ...' : 'حفظ مفاتيح نون'}</span>
+                </button>
+              </div>
+
+              {!noonTokenInput && (
+                <div className="p-3 bg-rose-950/50 border border-rose-500/40 rounded-xl text-rose-200 text-xs font-bold">
+                  {NOON_NOT_CONNECTED_MESSAGE}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleStartFetch}
+                disabled={isFetching || isMaintenanceMode || !noonTokenInput}
+                className="w-full min-h-[44px] bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {isFetching ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جاري سحب منتجات نون بالـ API...</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4" />
+                    <span>سحب من نون بالـ API</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {activePlatform === 'jumia' && (
+            <div className="p-4 bg-orange-500/10 border border-orange-500/40 rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-black text-orange-300 flex items-center gap-2">
+                  <span>سحب منتجات جوميا</span>
+                </h4>
+                <span className={`text-[11px] font-black px-2.5 py-1 rounded-lg border ${jumiaKeyInput ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35' : 'bg-rose-500/20 text-rose-300 border-rose-500/35'}`}>
+                  {jumiaKeyInput ? 'حساب جوميا مربوط ✓' : JUMIA_NOT_CONNECTED_MESSAGE}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">Jumia Seller ID</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={jumiaSellerIdInput}
+                    onChange={(e) => setJumiaSellerIdInput(e.target.value)}
+                    placeholder="jumia_seller_xyz"
+                    className="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-orange-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">Jumia API Key</label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    value={jumiaKeyInput}
+                    onChange={(e) => setJumiaKeyInput(e.target.value)}
+                    placeholder="jumia_key_..."
+                    className="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-orange-400"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setIsSavingJumia(true);
+                    try {
+                      await saveTraderJumiaConnection({
+                        traderId: targetTraderId,
+                        jumiaSellerId: jumiaSellerIdInput.trim(),
+                        jumiaApiKey: jumiaKeyInput.trim(),
+                        existingTrader: trader,
+                      });
+                      onShowToast?.('✅ تم حفظ مفاتيح جوميا بنجاح');
+                    } catch (err: any) {
+                      onShowToast?.(`❌ فشل حفظ مفاتيح جوميا: ${err?.message || err}`);
+                    } finally {
+                      setIsSavingJumia(false);
+                    }
+                  }}
+                  disabled={isSavingJumia}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-orange-300 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isSavingJumia ? 'جاري الحفظ...' : 'حفظ مفاتيح جوميا'}</span>
+                </button>
+              </div>
+
+              {!jumiaKeyInput && (
+                <div className="p-3 bg-rose-950/50 border border-rose-500/40 rounded-xl text-rose-200 text-xs font-bold">
+                  {JUMIA_NOT_CONNECTED_MESSAGE}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={handleStartFetch}
+                disabled={isFetching || isMaintenanceMode || !jumiaKeyInput}
+                className="w-full min-h-[44px] bg-orange-500 hover:bg-orange-400 text-slate-950 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {isFetching ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جاري سحب منتجات جوميا بالـ API...</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4" />
+                    <span>سحب من جوميا بالـ API</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {activePlatform === 'amazon' && hasAmazonToken && (
             <div
               data-testid="sp-api-live-pull-panel"
               className="p-4 bg-amber-500/10 border border-amber-500/40 rounded-2xl space-y-3"
@@ -419,8 +656,70 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
             className="hidden"
           />
 
-          {/* File Import Section — ONLY shown when trader has NO Refresh Token (do NOT ask founder to import a file when Refresh Token is configured) */}
-          {!hasRefreshToken && (
+          {/* File Import Section */}
+          {activePlatform === 'noon' ? (
+            <div className="p-4 bg-yellow-950/40 border border-yellow-500/40 rounded-2xl space-y-3">
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-black text-yellow-300 flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>استيراد ملف نون (Excel / CSV)</span>
+                </h4>
+                <p className="text-xs text-yellow-100 font-bold bg-slate-950/60 border border-yellow-500/30 rounded-xl p-2.5 leading-relaxed">
+                  من لوحة تحكم نون &gt; المنتجات &gt; تصدير الكتالوج بصيغة Excel أو CSV وارفع الملف هنا.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isParsingFile || isConfirmingImport || isMaintenanceMode}
+                className="w-full min-h-[44px] bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {isParsingFile ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جاري قراءة ملف نون...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>{NOON_IMPORT_BUTTON_LABEL}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : activePlatform === 'jumia' ? (
+            <div className="p-4 bg-orange-950/40 border border-orange-500/40 rounded-2xl space-y-3">
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-black text-orange-300 flex items-center gap-2">
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>استيراد ملف جوميا (Excel / CSV)</span>
+                </h4>
+                <p className="text-xs text-orange-100 font-bold bg-slate-950/60 border border-orange-500/30 rounded-xl p-2.5 leading-relaxed">
+                  من لوحة تحكم جوميا &gt; Products &gt; Export وارفع الملف هنا.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isParsingFile || isConfirmingImport || isMaintenanceMode}
+                className="w-full min-h-[44px] bg-orange-500 hover:bg-orange-400 text-slate-950 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+              >
+                {isParsingFile ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>جاري قراءة ملف جوميا...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>{JUMIA_IMPORT_BUTTON_LABEL}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          ) : !hasAmazonToken && (
             <div className="p-4 bg-emerald-950/40 border border-emerald-500/40 rounded-2xl space-y-3">
               <div className="space-y-1.5">
                 <h4 className="text-sm font-black text-emerald-300 flex items-center gap-2">
@@ -429,16 +728,6 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                 </h4>
                 <p className="text-xs text-emerald-100 font-bold bg-slate-950/60 border border-emerald-500/30 rounded-xl p-2.5 leading-relaxed">
                   {AMAZON_TXT_GUIDE_TEXT}
-                </p>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  يدعم ملفات <span className="font-mono font-bold text-white">.txt</span> (Tab-separated UTF-16 / UTF-8)، و{' '}
-                  <span className="font-mono font-bold text-white">.tsv</span>، و{' '}
-                  <span className="font-mono font-bold text-white">.csv</span>، و{' '}
-                  <span className="font-mono font-bold text-white">.xlsx</span> للتاجر{' '}
-                  <span className="font-mono text-amber-300" dir="ltr">
-                    {targetTraderId}
-                  </span>
-                  .
                 </p>
               </div>
 
@@ -463,7 +752,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
             </div>
           )}
 
-          {/* 5-Product Preview Before Confirming (file imports) */}
+          {/* 5-Product Preview Before Confirming */}
           {previewData && (
             <div
               data-testid="import-preview-panel"
@@ -478,48 +767,13 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                 </span>
               </div>
 
-              {(previewData.linePreviewMessage || previewData.rows[0]?.sku) && (
+              {previewData.linePreviewMessage && (
                 <p
                   data-testid="import-line-preview-banner"
                   className="text-xs font-bold text-emerald-300 bg-emerald-950/35 border border-emerald-500/30 rounded-xl px-3 py-2"
                 >
-                  {previewData.linePreviewMessage ||
-                    `تم قراءة ${previewData.totalRead} منتج - مثال: أول منتج: [${previewData.rows[0]?.sku || '—'}] - [${previewData.rows[0]?.title || '—'}] - [${previewData.rows[0]?.price ?? 0} ج.م]`}
+                  {previewData.linePreviewMessage}
                 </p>
-              )}
-
-              {previewData.detectedHeaders && previewData.detectedHeaders.length > 0 && (
-                <div
-                  data-testid="detected-headers-banner"
-                  className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-700/80 text-[11px] text-slate-300 font-mono leading-relaxed break-words"
-                >
-                  <span className="font-bold text-sky-300 font-['Cairo']">
-                    تم قراءة {previewData.totalRead} منتج - الأعمدة الموجودة:{' '}
-                  </span>
-                  <span>{previewData.detectedHeaders.join(' - ')}</span>
-                </div>
-              )}
-
-              {previewData.missingCatalogNotice && (
-                <div
-                  role="status"
-                  data-testid="missing-catalog-columns-warning"
-                  className="p-3 rounded-xl bg-sky-950/60 border border-sky-500/45 text-sky-200 text-xs font-bold flex items-start gap-2"
-                >
-                  <AlertTriangle className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                  <span>{previewData.missingCatalogNotice}</span>
-                </div>
-              )}
-
-              {previewData.priceWarning && (
-                <div
-                  role="alert"
-                  data-testid="missing-price-column-warning"
-                  className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-200 text-xs font-bold flex items-start gap-2"
-                >
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>{previewData.priceWarning}</span>
-                </div>
               )}
 
               <div className="overflow-x-auto rounded-xl border border-slate-800">
@@ -531,75 +785,31 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                       <th className="p-2">ASIN</th>
                       <th className="p-2 text-center">السعر</th>
                       <th className="p-2 text-center">المخزون</th>
-                      <th className="p-2 text-center">الحالة</th>
-                      <th className="p-2 text-center">الرابط</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {previewData.previewRows.map((row, idx) => {
-                      const hasNumericRowStock =
-                        row.stock !== null &&
-                        row.stock !== undefined &&
-                        Number.isFinite(Number(row.stock));
-                      const rowStatusLabel =
-                        row.status === 'active'
-                          ? 'نشط'
-                          : row.status === 'inactive'
-                          ? 'غير نشط'
-                          : row.status || row.condition || 'نشط';
-                      return (
-                        <tr key={`${row.sku}-${idx}`} className="hover:bg-slate-900/50">
-                          <td className="p-2 font-bold text-white max-w-[180px] truncate" title={row.title}>
-                            {row.title}
-                          </td>
-                          <td className="p-2 font-mono text-amber-300" dir="ltr">
-                            {row.sku}
-                          </td>
-                          <td className="p-2 font-mono text-sky-300" dir="ltr">
-                            {row.asin || '—'}
-                          </td>
-                          <td className="p-2 text-center font-mono font-bold text-white">
-                            {row.price.toLocaleString()} ج.م
-                          </td>
-                          <td className="p-2 text-center font-mono font-bold text-emerald-400">
-                            {hasNumericRowStock ? row.stock : 'غير متوفر'}
-                          </td>
-                          <td className="p-2 text-center text-slate-300">
-                            {rowStatusLabel}
-                          </td>
-                          <td className="p-2 text-center">
-                            {row.product_url ? (
-                              <a
-                                href={row.product_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-sky-400 hover:underline"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {previewData.previewRows.map((row, idx) => (
+                      <tr key={`${row.sku}-${idx}`} className="hover:bg-slate-900/50">
+                        <td className="p-2 font-bold text-white max-w-[180px] truncate" title={row.title}>
+                          {row.title}
+                        </td>
+                        <td className="p-2 font-mono text-amber-300" dir="ltr">
+                          {row.sku}
+                        </td>
+                        <td className="p-2 font-mono text-sky-300" dir="ltr">
+                          {row.asin || '—'}
+                        </td>
+                        <td className="p-2 text-center font-mono font-bold text-white">
+                          {row.price.toLocaleString()} ج.م
+                        </td>
+                        <td className="p-2 text-center font-mono font-bold text-emerald-400">
+                          {row.stock ?? 'غير متوفر'}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-
-              {(previewData.rowErrors?.length || previewData.skippedCount > 0) && (
-                <ImportErrorLog
-                  errors={previewData.rowErrors || []}
-                  fileName={previewData.fileName}
-                  skippedFallbackCount={previewData.skippedCount}
-                  title="سجل أخطاء الملف (منتجات لن تُستورد)"
-                  subtitle="يمكنك تصدير الصفوف المتعثرة بصيغة CSV لإصلاحها وإعادة المحاولة"
-                  compact
-                  hideWhenEmpty
-                  onShowToast={onShowToast}
-                />
-              )}
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
@@ -619,7 +829,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                   {isConfirmingImport ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>جاري حفظ المنتجات وتحليل أسعار المنافسين...</span>
+                      <span>جاري حفظ المنتجات...</span>
                     </>
                   ) : (
                     <>
@@ -647,32 +857,8 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
             >
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <div className="space-y-2 min-w-0 flex-1">
-                <p className="font-black text-rose-300">استجابة خطأ من Amazon SP-API:</p>
+                <p className="font-black text-rose-300">خطأ في الاتصال بالمنصة:</p>
                 <span className="leading-relaxed font-bold break-words block">{fetchError}</span>
-
-                {(fetchError.includes('invalid_grant') ||
-                  fetchError.includes('refresh_token') ||
-                  fetchError.includes('انتهت صلاحية')) && (
-                  <div className="pt-2 border-t border-rose-500/30 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const sId = trader.seller_id || trader.id;
-                        const url = buildMerchantAmazonAuthorizeUrl(sId, trader.seller_name);
-                        try {
-                          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                            navigator.clipboard.writeText(url);
-                          }
-                        } catch {}
-                        onShowToast?.('📋 تم نسخ رابط تفويض التاجر (OAuth)');
-                      }}
-                      className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-bold rounded-lg flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>نسخ رابط تفويض التاجر لتجديد الـ Token (OAuth)</span>
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
           )}
@@ -686,202 +872,25 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   {importMessage ||
-                    `تم جلب ${fetchStats.total} منتج - جديد ${fetchStats.new} - محدّث ${fetchStats.updated} - متخطى ${fetchStats.skipped || 0}`}
+                    `تم جلب ${fetchStats.total} منتج - جديد ${fetchStats.new} - محدّث ${fetchStats.updated}`}
                 </span>
-              </div>
-              <p className="text-xs text-emerald-200 font-mono">
-                في قاعدة البيانات: {fetchStats.dbTotal ?? fetchStats.total} | جديد: {fetchStats.new} | محدّث: {fetchStats.updated} | متخطى: {fetchStats.skipped || 0}
-              </p>
-
-              {typeof fetchStats.dbFirstSamplePrice === 'number' && (
-                <p data-testid="db-verified-price-summary" className="text-xs text-sky-300 font-bold">
-                  السعر الحقيقي في قاعدة البيانات:{' '}
-                  <span className="font-mono text-white">
-                    {fetchStats.dbFirstSamplePrice.toLocaleString()} ج.م
-                  </span>
-                  {typeof fetchStats.dbPricedCount === 'number' && (
-                    <>
-                      {' '}
-                      | منتجات مسعّرة: <span className="font-mono text-emerald-300">{fetchStats.dbPricedCount}</span> من{' '}
-                      <span className="font-mono text-white">{fetchStats.dbTotal ?? fetchStats.total}</span>
-                    </>
-                  )}
-                </p>
-              )}
-
-              {postImportPriceWarning && (
-                <div
-                  role="alert"
-                  data-testid="post-import-price-warning"
-                  className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-200 text-xs font-bold flex items-center justify-center gap-2"
-                >
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>{postImportPriceWarning}</span>
-                </div>
-              )}
-
-              {competitorSyncStatus && (
-                <div
-                  data-testid="competitor-sync-status"
-                  className={`p-2.5 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-center gap-2 ${
-                    competitorSyncStatus.spApiConfigured
-                      ? 'bg-sky-950/50 border-sky-500/35 text-sky-200'
-                      : 'bg-amber-950/40 border-amber-500/35 text-amber-200'
-                  }`}
-                >
-                  <span>{competitorSyncStatus.message}</span>
-                  {!competitorSyncStatus.spApiConfigured && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        navigate('/settings');
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-black cursor-pointer"
-                    >
-                      ربط SP-API
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    navigate('/import-history');
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/40 font-bold text-xs cursor-pointer transition-colors"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>عرض في سجل عمليات الاستيراد</span>
-                </button>
               </div>
             </div>
           )}
 
-          {/* Live SP-API Pulled Products Table (SKU, ASIN, Price, Stock) */}
           {pulledProducts.length > 0 && (
             <div
               data-testid="sp-api-pulled-products-table"
               className="p-4 bg-slate-950 border border-emerald-500/40 rounded-2xl space-y-3"
             >
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="text-sm font-black text-emerald-300 flex items-center gap-2">
-                  <Package className="w-4 h-4" />
-                  <span>المنتجات الحقيقية المسحوبة من أمازون ({pulledProducts.length})</span>
-                </h4>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    navigate(`/products?trader_id=${encodeURIComponent(targetTraderId)}`);
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-[11px] font-black cursor-pointer"
-                >
-                  فتح صفحة المنتجات
-                </button>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-800 max-h-72 overflow-y-auto">
-                <table className="w-full text-right text-[11px]">
-                  <thead className="bg-slate-900 text-slate-300 font-black border-b border-slate-800 sticky top-0">
-                    <tr>
-                      <th className="p-2">المنتج</th>
-                      <th className="p-2">SKU</th>
-                      <th className="p-2">ASIN</th>
-                      <th className="p-2 text-center">السعر</th>
-                      <th className="p-2 text-center">المخزون</th>
-                      <th className="p-2 text-center">الحالة</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {pulledProducts.map((item, idx) => {
-                      const hasNumericStock =
-                        item.stock !== null &&
-                        item.stock !== undefined &&
-                        Number.isFinite(Number(item.stock));
-                      return (
-                        <tr key={`${item.sku}-${item.asin}-${idx}`} className="hover:bg-slate-900/50">
-                          <td className="p-2 font-bold text-white max-w-[200px] truncate" title={item.title}>
-                            {item.title}
-                          </td>
-                          <td className="p-2 font-mono text-amber-300" dir="ltr">
-                            {item.sku}
-                          </td>
-                          <td className="p-2 font-mono text-sky-300" dir="ltr">
-                            {item.asin || '—'}
-                          </td>
-                          <td className="p-2 text-center font-mono font-bold text-white">
-                            {Number(item.price || 0).toLocaleString()} ج.م
-                          </td>
-                          <td className="p-2 text-center font-mono font-bold text-emerald-400">
-                            {hasNumericStock ? item.stock : 'غير متوفر'}
-                          </td>
-                          <td className="p-2 text-center text-slate-300">
-                            {item.status === 'active'
-                              ? 'نشط'
-                              : item.status === 'inactive'
-                              ? 'غير نشط'
-                              : item.status || 'نشط'}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <h4 className="text-sm font-black text-emerald-300 flex items-center gap-2">
+                <Package className="w-4 h-4" />
+                <span>المنتجات الحقيقية المسحوبة ({pulledProducts.length})</span>
+              </h4>
             </div>
           )}
 
-          {fetchStats && (lastImportErrors.length > 0 || (fetchStats.skipped || 0) > 0) && (
-            <ImportErrorLog
-              errors={lastImportErrors}
-              fileName={lastImportFileName}
-              skippedFallbackCount={fetchStats.skipped || 0}
-              title="المنتجات التي تعذر استيرادها"
-              subtitle="صدّر هذه الصفوف إلى ملف CSV لتصحيح البيانات الناقصة وإعادة رفعها"
-              compact
-              hideWhenEmpty
-              onShowToast={onShowToast}
-            />
-          )}
-
-          {/* Security Warning against Linked Accounts */}
-          <div className="p-3.5 bg-rose-950/40 border border-rose-500/40 rounded-2xl flex items-start gap-2.5 text-rose-200">
-            <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-black text-rose-300">{FOUNDER_AMAZON_WARNING_TEXT}</p>
-              <p className="text-[11px] text-rose-100/80 leading-relaxed">
-                التاجر يدخل بنفسه على حسابه ويوافق على رادار عبر SP-API OAuth، والمؤسس يستلم Refresh Token فقط.
-              </p>
-            </div>
-          </div>
-
-          {/* Bottom SP-API Pull button when trader didn't have Refresh Token above, plus Settings link */}
           <div className="pt-2 border-t border-slate-800 space-y-2">
-            {!hasRefreshToken && (
-              <button
-                type="button"
-                onClick={handleStartFetch}
-                disabled={isFetching || isMaintenanceMode}
-                className="w-full min-h-[42px] bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-black py-2.5 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
-              >
-                {isFetching ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>جاري الاتصال بـ Amazon SP-API...</span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-4 h-4" />
-                    <span>سحب المنتجات</span>
-                  </>
-                )}
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => {
@@ -891,7 +900,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
               className="w-full py-2 rounded-xl text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Settings className="w-3.5 h-3.5" />
-              <span>إعدادات مفاتيح SP-API العامة (Client ID / Secret / Application ID)</span>
+              <span>إعدادات مفاتيح المنصات العامة</span>
             </button>
           </div>
         </div>
