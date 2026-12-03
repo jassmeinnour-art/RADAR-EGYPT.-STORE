@@ -6082,6 +6082,7 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
 
 app.all('/api/amazon/sp-api/pull-products', importRateLimiter, pullLiveProductsFromAmazonSpApi);
 app.all('/api/amazon/sp-api/listings', importRateLimiter, pullLiveProductsFromAmazonSpApi);
+app.all('/functions/v1/amazon-sp-api-sync', importRateLimiter, pullLiveProductsFromAmazonSpApi);
 
 const pullLiveProductsFromNoonApi = async (req: express.Request, res: express.Response) => {
   const body = req.body || {};

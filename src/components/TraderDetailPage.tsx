@@ -49,7 +49,9 @@ import {
   fetchProductionAmazonOAuthClientId,
   getResolvedAmazonOAuthClientId,
   exchangeMerchantOAuthCodeForRefreshToken,
+  invokeAmazonSpApiSyncEdgeFunction,
 } from '../utils/sellerCentralExcelImporter';
+import { isMaintenanceModeActive, MAINTENANCE_MODE_BLOCK_MESSAGE } from '../utils/maintenanceMode';
 import { dataCache } from '../utils/dataCache';
 
 
@@ -106,6 +108,7 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
   // Per-trader Amazon SP-API connection states
   const [traderSellerId, setTraderSellerId] = useState<string>('');
   const [traderRefreshToken, setTraderRefreshToken] = useState<string>('');
+  const [isSyncingAmazon, setIsSyncingAmazon] = useState<boolean>(false);
   const [oauthInputCode, setOauthInputCode] = useState<string>('');
   const [isSavingConnection, setIsSavingConnection] = useState<boolean>(false);
   const [connectionFeedback, setConnectionFeedback] = useState<string | null>(null);
@@ -248,6 +251,53 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
       if (onShowToast) onShowToast(`❌ فشل حفظ المنتج: ${err.message || 'حدث خطأ'}`);
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleSyncAmazonProductsForThisTrader = async () => {
+    if (!trader) return;
+    if (isMaintenanceModeActive()) {
+      if (onShowToast) onShowToast(`⚠️ ${MAINTENANCE_MODE_BLOCK_MESSAGE}`);
+      return;
+    }
+
+    const conn = getTraderAmazonConnection({
+      id: trader.id,
+      seller_id: traderSellerId || trader.seller_id,
+      refresh_token: traderRefreshToken || trader.amazon_refresh_token || trader.refresh_token,
+    });
+    const effectiveToken = (traderRefreshToken || conn.refreshToken || trader.amazon_refresh_token || trader.refresh_token || '').trim();
+
+    if (!effectiveToken) {
+      if (onShowToast) {
+        onShowToast(`⚠️ يرجى إدخال وحفظ Refresh Token لمتجر "${trader.seller_name}" أولاً.`);
+      }
+      return;
+    }
+
+    setIsSyncingAmazon(true);
+    try {
+      const outcome = await invokeAmazonSpApiSyncEdgeFunction(trader.id, {
+        ...trader,
+        seller_id: (traderSellerId || trader.seller_id || '').trim(),
+        refresh_token: effectiveToken,
+        amazon_refresh_token: effectiveToken,
+      });
+
+      if (outcome.success) {
+        await loadTraderAndProducts();
+        const count = outcome.total ?? outcome.products?.length ?? 0;
+        const successMsg = outcome.message || `✅ تم سحب ${count} منتج بنجاح لمتجر "${trader.seller_name}" من Amazon SP-API!`;
+        if (onShowToast) onShowToast(successMsg);
+      } else {
+        const errMsg = outcome.message || outcome.amazonError || 'تعذر سحب المنتجات من خادم أمازون';
+        if (onShowToast) onShowToast(`❌ خطأ أمازون: ${errMsg}`);
+      }
+    } catch (err: any) {
+      const cleanMsg = safeFormatSupabaseError(err);
+      if (onShowToast) onShowToast(`❌ خطأ أمازون: ${cleanMsg}`);
+    } finally {
+      setIsSyncingAmazon(false);
     }
   };
 
@@ -471,6 +521,17 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="trader-detail-sync-amazon-button"
+              disabled={isSyncingAmazon}
+              onClick={handleSyncAmazonProductsForThisTrader}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 transition cursor-pointer shadow-lg shadow-amber-500/20 disabled:opacity-50"
+              title={`سحب منتجات متجر ${trader.seller_name} فقط من Amazon SP-API`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAmazon ? 'animate-spin' : ''}`} />
+              <span>{isSyncingAmazon ? 'جاري سحب منتجات أمازون...' : 'سحب منتجات أمازون (SP-API)'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setIsEditModalOpen(true)}
@@ -727,7 +788,18 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
           </div>
         )}
 
-        <div className="flex justify-end pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <button
+            type="button"
+            data-testid="trader-detail-sync-amazon-card-button"
+            disabled={isSyncingAmazon}
+            onClick={handleSyncAmazonProductsForThisTrader}
+            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs cursor-pointer transition-all disabled:opacity-50 flex items-center gap-2 shadow-lg shadow-amber-500/20"
+          >
+            <RefreshCw className={`w-4 h-4 ${isSyncingAmazon ? 'animate-spin' : ''}`} />
+            <span>{isSyncingAmazon ? 'جاري السحب من أمازون...' : 'سحب منتجات هذا التاجر من أمازون الآن'}</span>
+          </button>
+
           <button
             type="button"
             onClick={async () => {
@@ -749,7 +821,7 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
               }
             }}
             disabled={isSavingConnection}
-            className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs cursor-pointer transition-colors disabled:opacity-50 flex items-center gap-2"
+            className="px-6 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-black text-xs cursor-pointer border border-amber-500/30 transition-colors disabled:opacity-50 flex items-center gap-2"
           >
             <Save className="w-4 h-4" />
             <span>{isSavingConnection ? 'جاري الحفظ...' : 'حفظ ربط هذا التاجر'}</span>

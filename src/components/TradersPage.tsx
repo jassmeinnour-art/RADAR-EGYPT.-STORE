@@ -594,6 +594,7 @@ const TraderCard: React.FC<{
               onFetch(trader);
             }}
             disabled={isSyncing}
+            title={`سحب منتجات متجر ${trader.seller_name} فقط من أمازون SP-API`}
             className={`w-full px-3 py-2.5 rounded-xl font-black text-xs border transition-colors duration-200 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 ${
               hasRefreshToken
                 ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-400'
@@ -608,7 +609,7 @@ const TraderCard: React.FC<{
             ) : (
               <>
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>{hasRefreshToken ? 'سحب كل المنتجات (SP-API)' : 'سحب كل المنتجات'}</span>
+                <span>{hasRefreshToken ? 'سحب منتجات هذا التاجر (SP-API)' : 'سحب منتجات هذا التاجر'}</span>
               </>
             )}
           </button>
