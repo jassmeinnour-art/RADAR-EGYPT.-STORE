@@ -519,36 +519,47 @@ Deno.serve(async (req: Request) => {
         Deno.env.get('SP_API_MARKETPLACE_ID')
       ) || 'A2VIGQ35RCS4UG';
 
-    const sellerId =
-      pickFirstNonEmpty(
-        b.sellerId,
-        b.merchantId,
-        dbTrader?.seller_id,
-        dbTrader?.seller_ids?.amazon,
-        s.seller_id,
-        s.sellerId,
-        s.merchant_id,
-        s.merchantId,
-        s.SELLER_ID,
-        Deno.env.get('AMAZON_SELLER_ID'),
-        Deno.env.get('SELLER_ID')
-      ) || 'A37JIM7LHQI6IM';
+    const isSpecificTrader = Boolean(traderId && traderId !== 'all');
 
-    const refreshToken = pickFirstNonEmpty(
-      b.refreshToken,
-      b.refresh_token,
-      dbTrader?.api_keys?.amazon?.refreshToken,
-      dbTrader?.api_keys?.amazon?.refresh_token,
-      dbTrader?.refresh_token,
-      dbTrader?.amazon_refresh_token,
-      s.refresh_token,
-      s.refreshToken,
-      s.amazon_refresh_token,
-      s.AMAZON_REFRESH_TOKEN,
-      Deno.env.get('AMAZON_REFRESH_TOKEN'),
-      Deno.env.get('SP_API_REFRESH_TOKEN'),
-      Deno.env.get('REFRESH_TOKEN')
+    const sellerId = pickFirstNonEmpty(
+      dbTrader?.seller_id,
+      dbTrader?.seller_ids?.amazon,
+      b.sellerId,
+      b.merchantId,
+      s.seller_id,
+      s.sellerId,
+      s.merchant_id,
+      s.merchantId,
+      s.SELLER_ID,
+      Deno.env.get('AMAZON_SELLER_ID'),
+      Deno.env.get('SELLER_ID')
     );
+
+    // Read Refresh Token of each trader from traders table
+    const refreshToken = isSpecificTrader
+      ? pickFirstNonEmpty(
+          dbTrader?.amazon_refresh_token,
+          dbTrader?.refresh_token,
+          dbTrader?.api_keys?.amazon?.refreshToken,
+          dbTrader?.api_keys?.amazon?.refresh_token,
+          b.refreshToken,
+          b.refresh_token
+        )
+      : pickFirstNonEmpty(
+          b.refreshToken,
+          b.refresh_token,
+          dbTrader?.amazon_refresh_token,
+          dbTrader?.refresh_token,
+          dbTrader?.api_keys?.amazon?.refreshToken,
+          dbTrader?.api_keys?.amazon?.refresh_token,
+          s.refresh_token,
+          s.refreshToken,
+          s.amazon_refresh_token,
+          s.AMAZON_REFRESH_TOKEN,
+          Deno.env.get('AMAZON_REFRESH_TOKEN'),
+          Deno.env.get('SP_API_REFRESH_TOKEN'),
+          Deno.env.get('REFRESH_TOKEN')
+        );
 
     const awsAccessKeyId = pickFirstNonEmpty(
       s.aws_access_key_id,
@@ -682,14 +693,32 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!refreshToken) {
+      const msg = isSpecificTrader
+        ? `لم يتم العثور على Refresh Token للتاجر (${dbTrader?.seller_name || traderId}) في جدول traders — يرجى إدخال وحفظ رمز التحديث في كارت التاجر أولاً.`
+        : 'يرجى إدخال Refresh Token في كارت التاجر أو جدول traders.';
       return new Response(
         JSON.stringify({
           success: false,
           stage: 'credentials',
           error: 'missing_refresh_token',
-          message: 'يرجى إدخال Refresh Token في كارت التاجر.',
+          message: msg,
         }),
-        { status: 400, headers: rateLimitHeaders }
+        { status: 200, headers: rateLimitHeaders }
+      );
+    }
+
+    if (!sellerId) {
+      const msg = isSpecificTrader
+        ? `لم يتم العثور على Seller ID للتاجر (${dbTrader?.seller_name || traderId}) في جدول traders.`
+        : 'يرجى إدخال Seller ID للتاجر.';
+      return new Response(
+        JSON.stringify({
+          success: false,
+          stage: 'credentials',
+          error: 'missing_seller_id',
+          message: msg,
+        }),
+        { status: 200, headers: rateLimitHeaders }
       );
     }
 
@@ -701,7 +730,7 @@ Deno.serve(async (req: Request) => {
           error: 'missing_client_credentials',
           message: 'بيانات التطبيق (Client ID / Client Secret) غير موجودة في جدول settings أو Secrets.',
         }),
-        { status: 400, headers: rateLimitHeaders }
+        { status: 200, headers: rateLimitHeaders }
       );
     }
 
@@ -740,7 +769,7 @@ Deno.serve(async (req: Request) => {
             ? 'انتهت مهلة الاتصال بخادم Amazon LWA (12 ثانية) — حاول مرة أخرى.'
             : `تعذر الاتصال بخادم Amazon LWA: ${lwaErr?.message || 'Network Error'}`,
         }),
-        { status: isTimeout ? 504 : 502, headers: rateLimitHeaders }
+        { status: 200, headers: rateLimitHeaders }
       );
     }
 
@@ -767,7 +796,7 @@ Deno.serve(async (req: Request) => {
           amazonResponse: lwaParsed || lwaRawText,
           message: `خطأ من أمازون LWA (${lwaRes.status} - ${errCode}): ${errDesc}`,
         }),
-        { status: lwaRes.status >= 400 ? lwaRes.status : 502, headers: rateLimitHeaders }
+        { status: 200, headers: rateLimitHeaders }
       );
     }
 
@@ -866,7 +895,7 @@ Deno.serve(async (req: Request) => {
               ? 'انتهت مهلة الاتصال بـ Amazon SP-API /listings/2021-08-01 (14 ثانية).'
               : `تعذر الاتصال بـ Amazon SP-API /listings/2021-08-01: ${spErr?.message || 'Network Error'}`,
           }),
-          { status: isTimeout ? 504 : 502, headers: rateLimitHeaders }
+          { status: 200, headers: rateLimitHeaders }
         );
       }
 
@@ -904,7 +933,7 @@ Deno.serve(async (req: Request) => {
             amazonResponse: listingsData || spErrOrBodyText,
             message: `خطأ من Amazon SP-API (${listingsRes.status} - ${errCode}): ${errMsg}${errDetails ? ` — ${errDetails}` : ''}`,
           }),
-          { status: listingsRes.status >= 400 ? listingsRes.status : 502, headers: rateLimitHeaders }
+          { status: 200, headers: rateLimitHeaders }
         );
       }
 
@@ -1045,7 +1074,7 @@ Deno.serve(async (req: Request) => {
       const imageUrl = String(summary.mainImage?.link || catImage || '');
 
       return {
-        trader_id: traderId || sellerId,
+        trader_id: dbTrader?.id || traderId || sellerId,
         title: String(summary.itemName || catSummary.itemName || item?.attributes?.item_name?.[0]?.value || sku),
         sku,
         asin,
@@ -1064,14 +1093,24 @@ Deno.serve(async (req: Request) => {
       await supabaseAdmin.from('products').upsert(mappedProducts, { onConflict: 'trader_id,sku' });
     }
 
+    if (supabaseAdmin && dbTrader?.id) {
+      await supabaseAdmin
+        .from('traders')
+        .update({ last_sync_timestamp: nowIso })
+        .eq('id', dbTrader.id);
+    }
+
     return new Response(
       JSON.stringify({
         success: true,
         source: 'sp_api_live',
         marketplaceId,
         sellerId,
+        traderId: dbTrader?.id || traderId || sellerId,
         sigV4Signed: Boolean(awsAccessKeyId && awsSecretAccessKey),
+        count: mappedProducts.length,
         total: mappedProducts.length,
+        message: `تم سحب ${mappedProducts.length} منتج بنجاح لمتجر التاجر من Amazon SP-API وحفظها في جدول products`,
         partial: stoppedForDeadline,
         durationMs: Date.now() - functionStartMs,
         products: mappedProducts,
@@ -1087,7 +1126,7 @@ Deno.serve(async (req: Request) => {
         error: err?.name || 'edge_function_error',
         message: err?.message || 'حدث خطأ أثناء تنفيذ مزامنة Amazon SP-API',
       }),
-      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }
 });

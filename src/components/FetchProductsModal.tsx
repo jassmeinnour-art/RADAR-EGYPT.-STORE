@@ -842,6 +842,15 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
             </div>
           )}
 
+          {/* Detailed Error Log for Invalid/Missing SKU Rows */}
+          {((previewData?.rowErrors && previewData.rowErrors.length > 0) || lastImportErrors.length > 0) && (
+            <ImportErrorLog
+              errors={previewData?.rowErrors && previewData.rowErrors.length > 0 ? previewData.rowErrors : lastImportErrors}
+              fileName={previewData?.fileName || lastImportFileName}
+              onShowToast={onShowToast}
+            />
+          )}
+
           {isMaintenanceMode && (
             <div className="p-3 bg-rose-950/60 border border-rose-500/40 rounded-xl flex items-start gap-2 text-rose-200">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />

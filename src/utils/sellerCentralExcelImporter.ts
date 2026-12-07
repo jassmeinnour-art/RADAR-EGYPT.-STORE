@@ -2911,24 +2911,20 @@ export async function resolveValidTraderUuid(candidateId?: string): Promise<stri
         if (matchedUuidTrader?.id) {
           return String(matchedUuidTrader.id).trim();
         }
-        throw new Error(NO_TRADER_SELECTED_ERROR);
       }
 
-      // Allow unit-test mock fixtures whose mock trader id is non-UUID when no real Supabase client is active
-      if (!supabaseClient || typeof (supabaseClient as any).from !== 'function') {
-        const matchedMock = tradersData.find(
-          (t: any) =>
-            String(t.id || '').trim() === effectiveCandidate ||
-            String(t.seller_id || '').trim().toLowerCase() === lowerClean ||
-            String(t.seller_name || '').trim().toLowerCase() === lowerClean ||
-            String(t.email || '').trim().toLowerCase() === lowerClean ||
-            String(t.gmail || '').trim().toLowerCase() === lowerClean
-        );
-        if (matchedMock?.id) {
-          return String(matchedMock.id).trim();
-        }
-        throw new Error(NO_TRADER_SELECTED_ERROR);
+      const matchedTrader = tradersData.find(
+        (t: any) =>
+          String(t.id || '').trim() === effectiveCandidate ||
+          String(t.seller_id || '').trim().toLowerCase() === lowerClean ||
+          String(t.seller_name || '').trim().toLowerCase() === lowerClean ||
+          String(t.email || '').trim().toLowerCase() === lowerClean ||
+          String(t.gmail || '').trim().toLowerCase() === lowerClean
+      );
+      if (matchedTrader?.id) {
+        return String(matchedTrader.id).trim();
       }
+      throw new Error(NO_TRADER_SELECTED_ERROR);
     }
   } catch (err: any) {
     if (err instanceof Error && err.message === NO_TRADER_SELECTED_ERROR) {
