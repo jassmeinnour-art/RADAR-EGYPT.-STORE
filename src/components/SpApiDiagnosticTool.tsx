@@ -23,6 +23,12 @@ import {
   getAmazonSpApiSettings,
   getTraderAmazonConnection,
 } from '../utils/sellerCentralExcelImporter';
+import {
+  KHALED_MAHROUS_NAME,
+  KHALED_MAHROUS_SELLER_ID,
+  isKhaledMahrousTrader,
+  reconcileKhaledMahrousTraderRecords,
+} from '../utils/traderReconciliation';
 
 export interface SpApiDiagnosticResult {
   timestamp: string;
@@ -86,17 +92,40 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
   const [showHeaders, setShowHeaders] = useState<boolean>(true);
   const [showPayload, setShowPayload] = useState<boolean>(false);
 
+  const cleanTraders = React.useMemo(
+    () => reconcileKhaledMahrousTraderRecords(traders, supabaseClient),
+    [traders]
+  );
+
+  const dbKhaledTrader = React.useMemo(
+    () => cleanTraders.find((t) => isKhaledMahrousTrader(t)),
+    [cleanTraders]
+  );
+
+  React.useEffect(() => {
+    if (dbKhaledTrader && selectedTraderId === 'khaled_default') {
+      setSelectedTraderId(dbKhaledTrader.id);
+      setCustomSellerId(dbKhaledTrader.seller_id || KHALED_MAHROUS_SELLER_ID);
+      const conn = getTraderAmazonConnection(dbKhaledTrader);
+      if (conn.refreshToken) {
+        setCustomRefreshToken(conn.refreshToken);
+      } else if (dbKhaledTrader.refresh_token) {
+        setCustomRefreshToken(dbKhaledTrader.refresh_token);
+      }
+    }
+  }, [dbKhaledTrader, selectedTraderId]);
+
   // Auto-fill when changing selected trader
   const handleSelectTrader = (traderId: string) => {
     setSelectedTraderId(traderId);
     if (traderId === 'khaled_default') {
-      setCustomSellerId('A23IW2QPEITPWT');
-      const conn = getTraderAmazonConnection('A23IW2QPEITPWT');
+      setCustomSellerId(KHALED_MAHROUS_SELLER_ID);
+      const conn = getTraderAmazonConnection(KHALED_MAHROUS_SELLER_ID);
       if (conn.refreshToken) setCustomRefreshToken(conn.refreshToken);
       return;
     }
 
-    const matched = traders.find((t) => t.id === traderId);
+    const matched = cleanTraders.find((t) => t.id === traderId);
     if (matched) {
       const sId = matched.seller_id || matched.id;
       setCustomSellerId(sId);
@@ -576,8 +605,12 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
                 onChange={(e) => handleSelectTrader(e.target.value)}
                 className="w-full h-9 px-3 rounded-xl bg-slate-950 border border-slate-800 text-white font-bold outline-none focus:border-amber-500 transition"
               >
-                <option value="khaled_default">تاجر خالد محمد (A23IW2QPEITPWT) ⚡</option>
-                {traders
+                {!dbKhaledTrader && (
+                  <option value="khaled_default">
+                    {KHALED_MAHROUS_NAME} ({KHALED_MAHROUS_SELLER_ID}) ⚡
+                  </option>
+                )}
+                {cleanTraders
                   .filter((t) => t.id !== 'khaled_default')
                   .map((t) => (
                     <option key={t.id} value={t.id}>
@@ -680,7 +713,7 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
             <button
               type="button"
               onClick={() => {
-                handleSelectTrader('khaled_default');
+                handleSelectTrader(dbKhaledTrader ? dbKhaledTrader.id : 'khaled_default');
                 executeDiagnostic('edge_function');
               }}
               disabled={isRunning}
@@ -688,7 +721,7 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
               data-testid="sp-api-diagnose-khaled-button"
             >
               <Zap className="w-4 h-4 text-sky-400" />
-              <span>تجربة فورية على تاجر خالد (A23IW2QPEITPWT)</span>
+              <span>تجربة فورية على {KHALED_MAHROUS_NAME} ({KHALED_MAHROUS_SELLER_ID})</span>
             </button>
 
             <button

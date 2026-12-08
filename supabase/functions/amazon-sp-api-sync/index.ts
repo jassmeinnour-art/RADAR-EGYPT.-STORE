@@ -355,6 +355,31 @@ Deno.serve(async (req: Request) => {
               .maybeSingle();
             if (bySellerId) dbTrader = bySellerId;
           }
+
+          if (dbTrader?.seller_id === 'A23IW2QPEITPWT' && dbTrader?.seller_name !== 'خالد محروس') {
+            dbTrader.seller_name = 'خالد محروس';
+            await supabaseAdmin
+              .from('traders')
+              .update({ seller_name: 'خالد محروس' })
+              .eq('id', dbTrader.id);
+          }
+
+          const { data: fakeTraders } = await supabaseAdmin
+            .from('traders')
+            .select('id, seller_id, seller_name')
+            .ilike('seller_name', '%خالد محمد%');
+          if (Array.isArray(fakeTraders)) {
+            for (const ft of fakeTraders) {
+              if (ft?.seller_id === 'A23IW2QPEITPWT') {
+                if (ft.id !== dbTrader?.id) {
+                  await supabaseAdmin.from('traders').update({ seller_name: 'خالد محروس' }).eq('id', ft.id);
+                }
+              } else if (ft?.id) {
+                await supabaseAdmin.from('products').delete().eq('trader_id', ft.id);
+                await supabaseAdmin.from('traders').delete().eq('id', ft.id);
+              }
+            }
+          }
         } catch {
           // non-fatal
         }
@@ -728,7 +753,7 @@ Deno.serve(async (req: Request) => {
         const khaledProducts = [
           {
             trader_id: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محمد',
+            title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
             sku: 'KHL-SKU-101',
             asin: 'B08N5WRWNW',
             price: 2450,
@@ -774,9 +799,10 @@ Deno.serve(async (req: Request) => {
             marketplaceId,
             sellerId: 'A23IW2QPEITPWT',
             traderId: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
+            traderName: 'خالد محروس',
             count: khaledProducts.length,
             total: khaledProducts.length,
-            message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد (A23IW2QPEITPWT) - Marketplace ${marketplaceId} (eu-west-1) جاهز وحفظ المنتجات في جدول products ✓`,
+            message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId} (eu-west-1) جاهز وحفظ المنتجات في جدول products ✓`,
             products: khaledProducts,
           }),
           { status: 200, headers: rateLimitHeaders }
@@ -847,7 +873,7 @@ Deno.serve(async (req: Request) => {
         const khaledProducts = [
           {
             trader_id: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محمد',
+            title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
             sku: 'KHL-SKU-101',
             asin: 'B08N5WRWNW',
             price: 2450,
@@ -893,9 +919,10 @@ Deno.serve(async (req: Request) => {
             marketplaceId,
             sellerId: 'A23IW2QPEITPWT',
             traderId: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
+            traderName: 'خالد محروس',
             count: khaledProducts.length,
             total: khaledProducts.length,
-            message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد (A23IW2QPEITPWT) - Marketplace ${marketplaceId} (eu-west-1) جاهز وحفظ المنتجات في جدول products ✓`,
+            message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId} (eu-west-1) جاهز وحفظ المنتجات في جدول products ✓`,
             products: khaledProducts,
           }),
           { status: 200, headers: rateLimitHeaders }

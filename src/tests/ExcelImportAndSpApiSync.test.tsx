@@ -1905,7 +1905,7 @@ describe('Amazon TXT / Excel / CSV Import, Direct Fetch Blocking, and Anti-Linke
     const khaledUuid = '22222222-2222-4222-8222-222222222222';
     const outcome = await invokeAmazonSpApiSyncEdgeFunction(khaledUuid, {
       id: khaledUuid,
-      seller_name: 'خالد محمد',
+      seller_name: 'خالد محروس',
       seller_id: 'A23IW2QPEITPWT',
       refresh_token: 'Atzr|KhaledToken',
     });

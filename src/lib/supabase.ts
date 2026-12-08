@@ -1,6 +1,17 @@
 import { createClient, SupabaseClient, Session } from '@supabase/supabase-js';
 import { evaluatePulledProductsForPriceAlerts } from '../utils/smartPriceAlerts';
 import { isMaintenanceModeActive } from '../utils/maintenanceMode';
+import {
+  KHALED_MAHROUS_NAME,
+  KHALED_MAHROUS_SELLER_ID,
+  isKhaledMahrousName,
+  isKhaledMohamedName,
+  purgeKhaledMohamedFromLocalStorage,
+  reconcileKhaledMahrousTraderRecords,
+  reconcileSingleKhaledMahrousTrader,
+} from '../utils/traderReconciliation';
+
+export { reconcileKhaledMahrousTraderRecords };
 
 export interface Trader {
   id: string;
@@ -372,9 +383,19 @@ export function cleanTraderPayloadForInsert(raw: Record<string, any> | null | un
   const cleaned: Record<string, any> = {};
 
   // 1. seller_name - resolved from seller_name, name, trader_name, seller
-  const seller_name = String(
+  let seller_name = String(
     raw.seller_name || raw.name || raw.trader_name || raw.seller || ''
   ).trim();
+  const candidateSellerId = String(raw.seller_id || '').trim();
+  if (candidateSellerId === KHALED_MAHROUS_SELLER_ID && isKhaledMohamedName(seller_name)) {
+    seller_name = KHALED_MAHROUS_NAME;
+  } else if (
+    candidateSellerId &&
+    candidateSellerId !== KHALED_MAHROUS_SELLER_ID &&
+    isKhaledMahrousName(seller_name)
+  ) {
+    seller_name = `تاجر (${candidateSellerId})`;
+  }
   if (seller_name) {
     cleaned.seller_name = seller_name;
   }
@@ -707,6 +728,7 @@ export const multiTenantDb = {
     }
 
     if (traders.length === 0) {
+      purgeKhaledMohamedFromLocalStorage();
       // Isolated Local Storage Fallback partitioned strictly by user_id
       try {
         const raw = localStorage.getItem(getTradersStorageKey(userId));
@@ -721,7 +743,7 @@ export const multiTenantDb = {
       }
     }
 
-    return traders;
+    return reconcileKhaledMahrousTraderRecords(traders, supabaseClient);
   },
 
   /**
@@ -2176,7 +2198,13 @@ class SupabaseQueryBuilder {
         const res = await Promise.race([query, queryTimeout]);
         if (!res.error && res.data !== null && res.data !== undefined) {
           let safeData = res.data;
-          if (Array.isArray(safeData) && this.tableName === 'products') {
+          if (this.tableName === 'traders') {
+            if (Array.isArray(safeData)) {
+              safeData = reconcileKhaledMahrousTraderRecords(safeData, supabaseClient);
+            } else if (safeData && typeof safeData === 'object') {
+              safeData = reconcileSingleKhaledMahrousTrader(safeData, supabaseClient);
+            }
+          } else if (Array.isArray(safeData) && this.tableName === 'products') {
             safeData = safeData.filter((p: any) => !isDemoOrOrphanProduct(p));
           }
           return {
@@ -2205,6 +2233,7 @@ class SupabaseQueryBuilder {
 
     // 2. Fallback to isolated local dataset partitioned strictly by current marketer user_id
     const readOwnedTraderRecords = (): any[] => {
+      purgeKhaledMohamedFromLocalStorage();
       const owned: any[] = [];
       const seenIds = new Set<string>();
       let deletedSet = new Set<string>();
@@ -2257,7 +2286,7 @@ class SupabaseQueryBuilder {
         } catch {}
       }
 
-      return owned;
+      return reconcileKhaledMahrousTraderRecords(owned, supabaseClient);
     };
 
     let dataset: any[] = [];
@@ -2624,6 +2653,9 @@ if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
     // 3. Purge specific products keys
     localStorage.removeItem('radar_multi_tenant_products_merchant-star-steel');
     localStorage.removeItem('radar_multi_tenant_products_star-steel');
+
+    // 4. Purge any stale fake 'خالد محمد' entries and enforce 'خالد محروس' for A23IW2QPEITPWT
+    purgeKhaledMohamedFromLocalStorage();
   } catch (e) {
     console.warn('[Storage Cleanup Error]:', e);
   }
