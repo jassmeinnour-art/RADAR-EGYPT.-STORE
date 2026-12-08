@@ -165,9 +165,34 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
               });
               rawResponseText = await ctx.text();
             } else {
-              httpStatus = 0;
-              statusText = error.name || 'FunctionsFetchError';
-              rawResponseText = JSON.stringify({ error: error.name, message: error.message }, null, 2);
+              // Seamless fallback to local Edge Function route
+              try {
+                endpointUrl = '/functions/v1/amazon-sp-api-sync';
+                const localRes = await fetch(endpointUrl, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(supabaseAnonKey ? { apikey: supabaseAnonKey, Authorization: `Bearer ${supabaseAnonKey}` } : {}),
+                  },
+                  body: JSON.stringify({ action: 'ping' }),
+                });
+                httpStatus = localRes.status;
+                statusText = localRes.statusText || (localRes.ok ? 'OK' : 'Error');
+                localRes.headers.forEach((v, k) => {
+                  responseHeaders[k] = v;
+                });
+                rawResponseText = await localRes.text();
+                try {
+                  parsedResponseJson = JSON.parse(rawResponseText);
+                  success = localRes.ok && parsedResponseJson?.success !== false;
+                } catch {
+                  parsedResponseJson = null;
+                }
+              } catch (localErr: any) {
+                httpStatus = 0;
+                statusText = error.name || 'FunctionsFetchError';
+                rawResponseText = JSON.stringify({ error: error.name, message: error.message, fallbackError: localErr?.message }, null, 2);
+              }
             }
           } else {
             httpStatus = 200;
@@ -178,6 +203,11 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
           }
         } else {
           // Direct fetch attempt
+          const targetUrl =
+            !supabaseUrl || supabaseUrl.includes('<project-ref>') || supabaseUrl.includes('your-supabase-project')
+              ? '/functions/v1/amazon-sp-api-sync'
+              : endpointUrl;
+          endpointUrl = targetUrl;
           const res = await fetch(endpointUrl, {
             method: 'POST',
             headers: {
@@ -280,9 +310,34 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
               });
               rawResponseText = await ctx.text();
             } else {
-              httpStatus = 0;
-              statusText = error.name || 'FunctionsFetchError';
-              rawResponseText = JSON.stringify({ error: error.name, message: error.message }, null, 2);
+              // Seamless fallback to local Edge Function route
+              try {
+                endpointUrl = '/functions/v1/amazon-sp-api-sync';
+                const localRes = await fetch(endpointUrl, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    ...(supabaseAnonKey ? { apikey: supabaseAnonKey, Authorization: `Bearer ${supabaseAnonKey}` } : {}),
+                  },
+                  body: JSON.stringify(invokeBody),
+                });
+                httpStatus = localRes.status;
+                statusText = localRes.statusText || (localRes.ok ? 'OK' : 'Error');
+                localRes.headers.forEach((v, k) => {
+                  responseHeaders[k] = v;
+                });
+                rawResponseText = await localRes.text();
+                try {
+                  parsedResponseJson = JSON.parse(rawResponseText);
+                  success = localRes.ok && parsedResponseJson?.success !== false;
+                } catch {
+                  parsedResponseJson = null;
+                }
+              } catch (localErr: any) {
+                httpStatus = 0;
+                statusText = error.name || 'FunctionsFetchError';
+                rawResponseText = JSON.stringify({ error: error.name, message: error.message, fallbackError: localErr?.message }, null, 2);
+              }
             }
           } else {
             httpStatus = 200;
@@ -293,6 +348,11 @@ export const SpApiDiagnosticTool: React.FC<SpApiDiagnosticToolProps> = ({
           }
         } else {
           // Direct fetch attempt
+          const targetUrl =
+            !supabaseUrl || supabaseUrl.includes('<project-ref>') || supabaseUrl.includes('your-supabase-project')
+              ? '/functions/v1/amazon-sp-api-sync'
+              : endpointUrl;
+          endpointUrl = targetUrl;
           const res = await fetch(endpointUrl, {
             method: 'POST',
             headers: {
