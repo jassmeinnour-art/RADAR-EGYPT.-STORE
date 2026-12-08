@@ -37,6 +37,11 @@ import {
   saveTraderAmazonConnection,
 } from '../utils/sellerCentralExcelImporter';
 import { supabase, Trader, getTraderLastSyncAt, cleanTraderPayloadForInsert } from '../lib/supabase';
+import {
+  isKhaledMohamedName,
+  purgeKhaledMohamedFromLocalStorage,
+  reconcileKhaledMahrousTraderRecords,
+} from '../utils/traderReconciliation';
 import { useAuth, OWNER_EMAIL } from '../context/AuthContext';
 import { navigate } from '../utils/navigation';
 import { GlobalEmptyState } from './GlobalEmptyState';
@@ -774,17 +779,28 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
       return;
     }
 
+    purgeKhaledMohamedFromLocalStorage();
+
     const cacheKey = `traders_${activeAccountKey}_all`;
     const dropdownCacheKey = `traders_dropdown_options_${activeAccountKey}_v2`;
     const cached = !forceFresh ? dataCache.getStale<Trader[]>(cacheKey) : null;
+    const cachedHadFakeKhaled = Boolean(
+      cached?.data?.some((t) => isKhaledMohamedName(t?.seller_name))
+    );
 
-    if (cached) {
-      setTraders(cached.data);
+    if (cached && !cachedHadFakeKhaled) {
+      const cleanCached = reconcileKhaledMahrousTraderRecords(cached.data, supabase);
+      setTraders(cleanCached);
       setHasMore(false);
       setIsLoading(false);
       if (cached.isFresh) return;
-    } else if (targetPage === 1) {
-      setIsLoading(true);
+    } else {
+      if (cachedHadFakeKhaled) {
+        dataCache.invalidate('traders');
+      }
+      if (targetPage === 1) {
+        setIsLoading(true);
+      }
     }
 
     try {
@@ -796,7 +812,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
         const realErrMsg = safeFormatSupabaseError(error);
         setFetchError(true);
         setFetchErrorMessage(realErrMsg);
-        if (!cached) {
+        if (!cached || cachedHadFakeKhaled) {
           setTraders([]);
         }
         return;
@@ -806,6 +822,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
       setFetchErrorMessage(null);
 
       let list = Array.isArray(data) ? (data as Trader[]) : [];
+      list = reconcileKhaledMahrousTraderRecords(list, supabase);
 
       list = list
         .map((t) => {
@@ -831,7 +848,7 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
       setTraders(list);
       dataCache.set(
         dropdownCacheKey,
-        list.map((t) => ({ id: t.id, seller_name: t.seller_name, platform: t.platform }))
+        list.map((t) => ({ id: t.id, seller_name: t.seller_name, seller_id: t.seller_id, platform: t.platform }))
       );
       dataCache.set(cacheKey, list);
       setPage(targetPage);
@@ -1248,6 +1265,18 @@ export const TradersPage: React.FC<TradersPageProps> = ({ onShowToast, onSelectT
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+          <button
+            type="button"
+            data-testid="refresh-traders-button"
+            onClick={() => {
+              dataCache.invalidate('traders');
+              fetchTraders(1, true);
+            }}
+            className="px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-bold text-xs flex items-center gap-2 transition-colors cursor-pointer justify-center whitespace-nowrap"
+          >
+            <RefreshCw className={`w-4 h-4 text-sky-400 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>تحديث قائمة التجار</span>
+          </button>
           <button
             type="button"
             onClick={() => navigate('/import-history')}

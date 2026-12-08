@@ -139,7 +139,7 @@ describe('/auth/amazon-callback route & OAuth link generation', () => {
     const expectedPrefix = `https://www.amazon.com/ap/oa?client_id=${prodClientId}&scope=profile&response_type=code&redirect_uri=${AMAZON_OAUTH_REDIRECT_URI}&state=`;
 
     expect(buildTraderOAuthState('A37JIM7LHQI6IM', 'محمود سعيد')).toBe('mahmoud_A37JIM7LHQI6IM');
-    expect(buildTraderOAuthState('A23IW2QPEITPWT', 'خالد محمد')).toBe('khaled_A23IW2QPEITPWT');
+    expect(buildTraderOAuthState('A23IW2QPEITPWT', 'خالد محروس')).toBe('khaled_A23IW2QPEITPWT');
 
     const urlMahmoud = buildMerchantAmazonAuthorizeUrl('A37JIM7LHQI6IM', 'محمود سعيد');
     expect(urlMahmoud).toBe(`${expectedPrefix}mahmoud_A37JIM7LHQI6IM`);

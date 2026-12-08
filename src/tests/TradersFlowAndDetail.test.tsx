@@ -399,7 +399,7 @@ describe('Problem 5 — Clickable Trader Cards, /traders Page & /traders/{id} De
       {
         ...mahmoudTrader,
         id: 'trd-khaled-002',
-        seller_name: 'خالد محمد',
+        seller_name: 'خالد محروس',
         seller_id: 'A23IW2QPEITPWT',
         email: 'khaled@example.com',
       },

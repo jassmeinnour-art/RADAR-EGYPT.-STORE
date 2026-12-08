@@ -19,6 +19,11 @@ import {
   Sparkles
 } from 'lucide-react';
 import { supabase, formatSupabaseError, Product, Trader, isDemoOrOrphanProduct } from '../lib/supabase';
+import {
+  isKhaledMohamedName,
+  purgeKhaledMohamedFromLocalStorage,
+  reconcileKhaledMahrousTraderRecords,
+} from '../utils/traderReconciliation';
 import { useAuth } from '../context/AuthContext';
 import { navigate } from '../utils/navigation';
 import { GlobalEmptyState } from './GlobalEmptyState';
@@ -379,11 +384,18 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
 
   const ensureTraderOptions = useCallback(async (): Promise<Trader[]> => {
     if (!activeAccountKey) return [];
+    purgeKhaledMohamedFromLocalStorage();
     const cachedTraders = dataCache.getStale<Trader[]>(tradersCacheKey);
-    if (cachedTraders && cachedTraders.data.length > 0) {
-      setTraderOptions(cachedTraders.data);
-      if (!newTraderId) setNewTraderId(cachedTraders.data[0].id);
-      if (cachedTraders.isFresh) return cachedTraders.data;
+    const cachedHasFakeKhaled = Boolean(
+      cachedTraders?.data?.some((t) => isKhaledMohamedName(t?.seller_name))
+    );
+    if (cachedTraders && cachedTraders.data.length > 0 && !cachedHasFakeKhaled) {
+      const cleanCached = reconcileKhaledMahrousTraderRecords(cachedTraders.data, supabase);
+      setTraderOptions(cleanCached);
+      if (!newTraderId && cleanCached[0]) setNewTraderId(cleanCached[0].id);
+      if (cachedTraders.isFresh) return cleanCached;
+    } else if (cachedHasFakeKhaled) {
+      dataCache.invalidate('traders');
     }
 
     try {
@@ -393,7 +405,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
         .order('created_at', { ascending: false });
 
       if (Array.isArray(tradersData)) {
-        const list = tradersData as Trader[];
+        const list = reconcileKhaledMahrousTraderRecords(tradersData as Trader[], supabase);
         setTraderOptions(list);
         dataCache.set(tradersCacheKey, list);
         if (list.length > 0 && !newTraderId) {
@@ -402,7 +414,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
         return list;
       }
     } catch {}
-    return cachedTraders?.data || traderOptions;
+    return cachedTraders?.data
+      ? reconcileKhaledMahrousTraderRecords(cachedTraders.data, supabase)
+      : traderOptions;
   }, [newTraderId, tradersCacheKey, activeAccountKey, traderOptions]);
 
   const readQueryParams = useCallback(() => {
@@ -447,7 +461,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
 
     const cachedTraders = dataCache.getStale<Trader[]>(tradersCacheKey);
     if (cachedTraders && cachedTraders.data.length > 0) {
-      setTraderOptions(cachedTraders.data);
+      setTraderOptions(reconcileKhaledMahrousTraderRecords(cachedTraders.data, supabase));
     }
 
     if (cached?.isFresh && !forceFresh && !append) {

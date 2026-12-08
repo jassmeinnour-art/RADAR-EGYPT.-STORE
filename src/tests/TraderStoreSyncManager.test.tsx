@@ -16,7 +16,7 @@ vi.mock('../lib/supabase', () => ({
         data: [
           {
             id: 'khaled-id-001',
-            seller_name: 'خالد محمد',
+            seller_name: 'خالد محروس',
             seller_id: 'A23IW2QPEITPWT',
             email: 'khaled@store.com',
             refresh_token: 'Atzr|KhaledStoredToken',
@@ -63,7 +63,7 @@ describe('TraderStoreSyncManager & SpApiDiagnosticTool', () => {
             traders: [
               {
                 id: 'trd-khaled',
-                seller_name: 'خالد محمد',
+                seller_name: 'خالد محروس',
                 seller_id: 'A23IW2QPEITPWT',
                 email: 'khaled@store.com',
                 platform: 'amazon_sp_api',

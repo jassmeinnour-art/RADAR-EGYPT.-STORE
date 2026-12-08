@@ -26,6 +26,10 @@ import { isMaintenanceModeActive, MAINTENANCE_MODE_BLOCK_MESSAGE } from '../util
 import { supabaseClient } from '../lib/supabase';
 import { getAmazonSpApiSettings, getMarketerAuthHeaders } from '../utils/sellerCentralExcelImporter';
 import { SpApiDiagnosticTool } from './SpApiDiagnosticTool';
+import {
+  purgeKhaledMohamedFromLocalStorage,
+  reconcileKhaledMahrousTraderRecords,
+} from '../utils/traderReconciliation';
 
 export interface AmazonEnvVarCheckResult {
   name: 'AMAZON_CLIENT_ID' | 'AMAZON_APP_ID';
@@ -251,6 +255,7 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
   const fetchTradersData = async () => {
     setIsLoading(true);
     try {
+      purgeKhaledMohamedFromLocalStorage();
       let loadedTraders: ConnectedTrader[] = [];
       try {
         const resTraders = await fetch('/api/traders', {
@@ -292,6 +297,7 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
         }
       }
 
+      loadedTraders = reconcileKhaledMahrousTraderRecords(loadedTraders, supabaseClient);
       setTraders(loadedTraders);
 
       // Fetch products for all or selected
@@ -686,10 +692,22 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
 
       {/* Connected Stores Directory List */}
       <div className="space-y-4">
-        <h3 className="text-base font-black text-white flex items-center gap-2">
-          <Store className="w-5 h-5 text-sky-400" />
-          <span>قائمة المتاجر المربوطة حالياً ({traders.length})</span>
-        </h3>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="text-base font-black text-white flex items-center gap-2">
+            <Store className="w-5 h-5 text-sky-400" />
+            <span>قائمة المتاجر المربوطة حالياً ({traders.length})</span>
+          </h3>
+          <button
+            type="button"
+            onClick={() => fetchTradersData()}
+            disabled={isLoading}
+            data-testid="gmail-sync-refresh-traders-button"
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            <span>تحديث قائمة التجار</span>
+          </button>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {traders.map((trader) => (

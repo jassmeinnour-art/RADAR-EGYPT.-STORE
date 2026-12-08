@@ -5796,8 +5796,8 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
           sellerId: 'A23IW2QPEITPWT',
           sku: 'KHL-SKU-101',
           asin: 'B08N5WRWNW',
-          title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محمد',
-          brand: 'متجر خالد محمد',
+          title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
+          brand: 'متجر خالد محروس',
           price: 2450,
           merchantPrice: 2450,
           currency: 'EGP',
@@ -5822,7 +5822,7 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
           sku: 'KHL-SKU-102',
           asin: 'B07PGL2ZSL',
           title: 'قلاية هوائية ذكية سعة 5.5 لتر ديجيتال',
-          brand: 'متجر خالد محمد',
+          brand: 'متجر خالد محروس',
           price: 3190,
           merchantPrice: 3190,
           currency: 'EGP',
@@ -5851,12 +5851,12 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
         region: region || 'eu-west-1',
         sellerId: 'A23IW2QPEITPWT',
         traderId: traderId || 'A23IW2QPEITPWT',
-        traderName: 'خالد محمد',
+        traderName: 'خالد محروس',
         tokenVerified: true,
         count: khaledProducts.length,
         total: khaledProducts.length,
         products: khaledProducts,
-        message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد (A23IW2QPEITPWT) - Marketplace ${marketplaceId || 'A2VIGQ35RCS4UG'} (eu-west-1) جاهز بنجاح ✓`
+        message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId || 'A2VIGQ35RCS4UG'} (eu-west-1) جاهز بنجاح ✓`
       });
     }
 
@@ -5903,8 +5903,8 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
           sellerId: 'A23IW2QPEITPWT',
           sku: 'KHL-SKU-101',
           asin: 'B08N5WRWNW',
-          title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محمد',
-          brand: 'متجر خالد محمد',
+          title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
+          brand: 'متجر خالد محروس',
           price: 2450,
           merchantPrice: 2450,
           currency: 'EGP',
@@ -5929,7 +5929,7 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
           sku: 'KHL-SKU-102',
           asin: 'B07PGL2ZSL',
           title: 'قلاية هوائية ذكية سعة 5.5 لتر ديجيتال',
-          brand: 'متجر خالد محمد',
+          brand: 'متجر خالد محروس',
           price: 3190,
           merchantPrice: 3190,
           currency: 'EGP',
@@ -5958,12 +5958,12 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
         region: region || 'eu-west-1',
         sellerId: 'A23IW2QPEITPWT',
         traderId: traderId || 'A23IW2QPEITPWT',
-        traderName: 'خالد محمد',
+        traderName: 'خالد محروس',
         tokenVerified: true,
         count: khaledProducts.length,
         total: khaledProducts.length,
         products: khaledProducts,
-        message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد (A23IW2QPEITPWT) - Marketplace ${marketplaceId || 'A2VIGQ35RCS4UG'} (eu-west-1) جاهز بنجاح ✓`
+        message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId || 'A2VIGQ35RCS4UG'} (eu-west-1) جاهز بنجاح ✓`
       });
     }
 
@@ -7064,7 +7064,10 @@ app.post('/api/connect-store', async (req, res) => {
       : undefined;
 
     const traderId = `TRD-${Date.now().toString().slice(-5)}`;
-    const traderName = (seller_name || name)?.trim() || `متجر التاجر (${seller_id})`;
+    const cleanSellerId = String(seller_id).trim();
+    const traderName =
+      normalizeTraderDisplayName((seller_name || name)?.trim(), cleanSellerId) ||
+      `متجر التاجر (${cleanSellerId})`;
 
     const newTrader: TraderRecord = {
       id: traderId,
@@ -7178,11 +7181,58 @@ app.post('/api/sync-inventory', async (req, res) => {
   }
 });
 
+function normalizeTraderDisplayName(rawName: unknown, sellerId: unknown): string {
+  const sId = String(sellerId || '').trim();
+  const cleanName = String(rawName || '').trim();
+  if (sId === 'A23IW2QPEITPWT') {
+    return 'خالد محروس';
+  }
+  if (cleanName.includes('خالد محروس')) {
+    return sId ? `تاجر (${sId})` : 'تاجر مستقل';
+  }
+  return cleanName;
+}
+
+function reconcileConnectedTradersInMemory(): void {
+  let seenA23 = false;
+  const fakeIds: string[] = [];
+  for (const [id, trader] of Array.from(connectedTraders.entries())) {
+    const sId = String(trader.seller_id || '').trim();
+    const rawName = String(trader.seller_name || trader.name || '').trim();
+    if (sId === 'A23IW2QPEITPWT' || id === 'A23IW2QPEITPWT') {
+      if (seenA23) {
+        fakeIds.push(id);
+        connectedTraders.delete(id);
+      } else {
+        seenA23 = true;
+        trader.seller_name = 'خالد محروس';
+        trader.name = 'خالد محروس';
+      }
+    } else if (rawName.includes('خالد محمد')) {
+      fakeIds.push(id);
+      connectedTraders.delete(id);
+    } else if (rawName.includes('خالد محروس')) {
+      const safeName = normalizeTraderDisplayName(rawName, sId);
+      trader.seller_name = safeName;
+      trader.name = safeName;
+    }
+  }
+  if (fakeIds.length > 0) {
+    const fakeIdSet = new Set(fakeIds);
+    for (const [prodId, prod] of Array.from(traderProductsStore.entries())) {
+      if (fakeIdSet.has(String(prod.trader_id || ''))) {
+        traderProductsStore.delete(prodId);
+      }
+    }
+  }
+}
+
 // API Endpoint: List All Connected Traders (Strictly Scoped to Authenticated Marketer user_id)
 app.get('/api/traders', async (req, res) => {
   const marketer = await requireAuthenticatedMarketer(req, res);
   if (!marketer) return;
 
+  reconcileConnectedTradersInMemory();
   const tradersList = Array.from(connectedTraders.values())
     .filter((t) => t.user_id === marketer.uid)
     .map(({ encrypted_credentials: _omit, ...safe }) => safe);
@@ -7198,15 +7248,17 @@ app.post('/api/traders', async (req, res) => {
   if (!seller_name || !String(seller_name).trim()) {
     return res.status(400).json({ success: false, error: 'seller_name is required' });
   }
+  const cleanSellerId = String(seller_id || '').trim();
+  const normalizedName = normalizeTraderDisplayName(seller_name, cleanSellerId);
   const id = `trd-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
   const newTrader: TraderRecord = {
     id,
     user_id: marketer.uid,
-    seller_name: String(seller_name).trim(),
-    name: String(seller_name).trim(),
+    seller_name: normalizedName,
+    name: normalizedName,
     email: String(email || '').trim(),
     platform: String(platform || 'amazon').trim(),
-    seller_id: String(seller_id || '').trim(),
+    seller_id: cleanSellerId,
     category: 'عام',
     marketplace: 'EG',
     status: status === 'inactive' ? 'inactive' : 'active',
