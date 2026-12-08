@@ -330,7 +330,7 @@ export const ImportErrorLog: React.FC<ImportErrorLogProps> = ({
 
           {exportFeedback && (
             <div
-              role="status"
+              aria-live="polite"
               className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-500/40 flex items-center justify-between gap-2 text-xs text-emerald-200 font-bold"
             >
               <div className="flex items-center gap-2">

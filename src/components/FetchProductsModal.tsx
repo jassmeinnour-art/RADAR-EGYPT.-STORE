@@ -729,26 +729,42 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                 <p className="text-xs text-emerald-100 font-bold bg-slate-950/60 border border-emerald-500/30 rounded-xl p-2.5 leading-relaxed">
                   {AMAZON_TXT_GUIDE_TEXT}
                 </p>
+                <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-500/40 flex items-start gap-2 text-amber-200 text-xs font-bold">
+                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>{FOUNDER_AMAZON_WARNING_TEXT}</span>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isParsingFile || isConfirmingImport || isMaintenanceMode}
-                className="w-full min-h-[44px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
-              >
-                {isParsingFile ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>جاري قراءة الملف وتجهيز المعاينة...</span>
-                  </>
-                ) : (
-                  <>
-                    <FileSpreadsheet className="w-4 h-4" />
-                    <span>{IMPORT_BUTTON_LABEL}</span>
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isParsingFile || isConfirmingImport || isMaintenanceMode}
+                  className="w-full min-h-[44px] bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  {isParsingFile ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>جاري قراءة الملف وتجهيز المعاينة...</span>
+                    </>
+                  ) : (
+                    <>
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>{IMPORT_BUTTON_LABEL}</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleStartFetch}
+                  disabled={isFetching || isMaintenanceMode}
+                  className="w-full min-h-[44px] bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-black py-3 px-4 rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  <span>سحب المنتجات مباشرة (SP-API)</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -766,6 +782,34 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                   {previewData.summaryMessage}
                 </span>
               </div>
+
+              {previewData.detectedHeaders && previewData.detectedHeaders.length > 0 && (
+                <p
+                  data-testid="detected-headers-banner"
+                  className="text-xs font-bold text-sky-200 bg-sky-950/40 border border-sky-500/30 rounded-xl px-3 py-2"
+                >
+                  {`تم قراءة ${previewData.totalRead} منتج - الأعمدة الموجودة: ${previewData.detectedHeaders.join(' - ')}`}
+                </p>
+              )}
+
+              {previewData.priceWarning && (
+                <p
+                  data-testid="missing-price-column-warning"
+                  className="text-xs font-bold text-amber-200 bg-amber-950/45 border border-amber-500/40 rounded-xl px-3 py-2 flex items-center gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>{previewData.priceWarning}</span>
+                </p>
+              )}
+
+              {previewData.missingCatalogNotice && (
+                <p
+                  data-testid="missing-catalog-columns-warning"
+                  className="text-xs font-bold text-sky-200 bg-slate-900 border border-sky-500/30 rounded-xl px-3 py-2"
+                >
+                  {previewData.missingCatalogNotice}
+                </p>
+              )}
 
               {previewData.linePreviewMessage && (
                 <p
@@ -785,6 +829,7 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                       <th className="p-2">ASIN</th>
                       <th className="p-2 text-center">السعر</th>
                       <th className="p-2 text-center">المخزون</th>
+                      <th className="p-2 text-center">الحالة</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
@@ -804,6 +849,11 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                         </td>
                         <td className="p-2 text-center font-mono font-bold text-emerald-400">
                           {row.stock ?? 'غير متوفر'}
+                        </td>
+                        <td className="p-2 text-center font-bold">
+                          <span className={row.status === 'inactive' ? 'text-slate-400' : 'text-emerald-400'}>
+                            {row.status === 'inactive' ? 'غير نشط' : 'نشط'}
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -884,6 +934,24 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                     `تم جلب ${fetchStats.total} منتج - جديد ${fetchStats.new} - محدّث ${fetchStats.updated}`}
                 </span>
               </div>
+              <div className="text-xs text-slate-300 font-bold flex flex-wrap items-center justify-center gap-3">
+                {fetchStats.dbTotal !== undefined && (
+                  <span>في قاعدة البيانات: {fetchStats.dbTotal}</span>
+                )}
+                {fetchStats.dbFirstSamplePrice !== undefined && fetchStats.dbFirstSamplePrice !== null && (
+                  <span data-testid="db-verified-price-summary" className="text-emerald-300">
+                    السعر الحقيقي في قاعدة البيانات: {Number(fetchStats.dbFirstSamplePrice).toLocaleString()} ج.م
+                  </span>
+                )}
+              </div>
+              {postImportPriceWarning && (
+                <p
+                  data-testid="post-import-price-warning"
+                  className="text-xs font-bold text-amber-300 bg-amber-950/40 border border-amber-500/30 rounded-xl px-3 py-1.5"
+                >
+                  {postImportPriceWarning}
+                </p>
+              )}
             </div>
           )}
 
@@ -896,6 +964,40 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                 <Package className="w-4 h-4" />
                 <span>المنتجات الحقيقية المسحوبة ({pulledProducts.length})</span>
               </h4>
+              <div className="overflow-x-auto rounded-xl border border-slate-800 max-h-64 overflow-y-auto">
+                <table className="w-full text-right text-[11px]">
+                  <thead className="bg-slate-900 text-slate-300 font-black border-b border-slate-800">
+                    <tr>
+                      <th className="p-2">المنتج</th>
+                      <th className="p-2">SKU</th>
+                      <th className="p-2">ASIN</th>
+                      <th className="p-2 text-center">السعر</th>
+                      <th className="p-2 text-center">المخزون</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {pulledProducts.map((item, idx) => (
+                      <tr key={`${item.sku}-${idx}`} className="hover:bg-slate-900/50">
+                        <td className="p-2 font-bold text-white max-w-[200px] truncate" title={item.title}>
+                          {item.title}
+                        </td>
+                        <td className="p-2 font-mono text-amber-300" dir="ltr">
+                          {item.sku}
+                        </td>
+                        <td className="p-2 font-mono text-sky-300" dir="ltr">
+                          {item.asin || '—'}
+                        </td>
+                        <td className="p-2 text-center font-mono font-bold text-white">
+                          {Number(item.price || 0).toLocaleString()} ج.م
+                        </td>
+                        <td className="p-2 text-center font-mono font-bold text-emerald-400">
+                          {item.stock ?? 'غير متوفر'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

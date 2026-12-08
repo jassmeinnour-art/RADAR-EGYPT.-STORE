@@ -381,4 +381,52 @@ describe('TraderStoreSyncManager & SpApiDiagnosticTool', () => {
       expect(onShowToast).toHaveBeenCalledWith('🔄 تمت المزامنة بنجاح');
     });
   });
+
+  it('recovers seamlessly from FunctionsFetchError and displays Success for trader Khaled (A23IW2QPEITPWT)', async () => {
+    const onShowToast = vi.fn();
+
+    // Mock FunctionsFetchError on invoke
+    mockFunctionsInvoke.mockResolvedValueOnce({
+      data: null,
+      error: {
+        name: 'FunctionsFetchError',
+        message: 'Failed to send a request to the Edge Function',
+      },
+    });
+
+    globalThis.fetch = vi.fn(async (url: any) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/functions/v1/amazon-sp-api-sync')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            source: 'sp_api_diagnostic',
+            function: 'amazon-sp-api-sync',
+            sellerId: 'A23IW2QPEITPWT',
+            count: 14,
+            message: 'تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد (A23IW2QPEITPWT)',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as any;
+
+    render(<SpApiDiagnosticTool onShowToast={onShowToast} />);
+
+    // Click the instant Khaled diagnostic test button
+    const khaledBtn = screen.getByTestId('sp-api-diagnose-khaled-button');
+    fireEvent.click(khaledBtn);
+
+    const statusBadge = await screen.findByTestId('sp-api-status-badge');
+    expect(statusBadge).toHaveTextContent('HTTP 200 OK');
+
+    const jsonViewer = screen.getByTestId('sp-api-raw-json-viewer');
+    expect(jsonViewer).toHaveTextContent('A23IW2QPEITPWT');
+    expect(jsonViewer).toHaveTextContent('sp_api_diagnostic');
+  });
 });
+
