@@ -71,11 +71,52 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 15000): Promise<Response> {
+const GEMINI_TIMEOUT_MS = 90_000;
+const AMAZON_LWA_TIMEOUT_MS = 20_000;
+const AMAZON_CATALOG_TIMEOUT_MS = 25_000;
+const AMAZON_PRICING_TIMEOUT_MS = 15_000;
+const NOON_TIMEOUT_MS = 20_000;
+const JUMIA_TIMEOUT_MS = 20_000;
+
+function formatStageError(err: unknown, stage: string, timeoutMs?: number): string {
+  const name = String((err as any)?.name || '');
+  const raw = String((err as any)?.message || err || '').trim();
+  const isAbort =
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    /signal has been aborted|aborted|timed?\s*out/i.test(raw);
+  if (isAbort) {
+    const secs = timeoutMs ? Math.round(timeoutMs / 1000) : null;
+    return secs
+      ? `انتهت مهلة ${stage} (${secs} ثانية): ${raw || 'aborted'}`
+      : `تم إلغاء ${stage}: ${raw || 'aborted'}`;
+  }
+  return raw || `خطأ في ${stage}`;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 20_000,
+  stageLabel = 'الطلب'
+): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => {
+    const reason = new Error(`انتهت مهلة ${stageLabel} بعد ${Math.round(timeoutMs / 1000)} ثانية`);
+    reason.name = 'TimeoutError';
+    console.warn(`[image-competitor-search] timeout stage="${stageLabel}" timeoutMs=${timeoutMs}`);
+    controller.abort(reason);
+  }, timeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    const msg = formatStageError(err, stageLabel, timeoutMs);
+    const wrapped: any = new Error(msg);
+    wrapped.name = err?.name || 'FetchError';
+    if (/signal has been aborted|aborted|timed?\s*out|انتهت مهلة/i.test(msg)) {
+      wrapped.code = 'TIMEOUT_OR_ABORTED';
+    }
+    throw wrapped;
   } finally {
     clearTimeout(timer);
   }
@@ -286,7 +327,8 @@ async function analyzeImageWithGemini(base64: string, mimeType: string): Promise
         },
       }),
     },
-    30000
+    GEMINI_TIMEOUT_MS,
+    'تحليل الصورة بـ Gemini'
   );
 
   if (!response.ok) {
@@ -389,7 +431,8 @@ async function getAmazonAccessTokenForUser(
         client_secret: clientSecret,
       }).toString(),
     },
-    12000
+    AMAZON_LWA_TIMEOUT_MS,
+    'مصادقة Amazon LWA'
   );
 
   if (!res.ok) {
@@ -434,7 +477,8 @@ async function searchAmazonEgypt(
           Accept: 'application/json',
         },
       },
-      15000
+      AMAZON_CATALOG_TIMEOUT_MS,
+      'بحث Amazon SP-API Catalog'
     );
 
     if (!res.ok) {
@@ -474,7 +518,8 @@ async function searchAmazonEgypt(
               Accept: 'application/json',
             },
           },
-          10000
+          AMAZON_PRICING_TIMEOUT_MS,
+          'أسعار Amazon SP-API Pricing'
         );
         if (pRes.ok) {
           const pData = await pRes.json();
@@ -580,7 +625,8 @@ async function searchNoonEgypt(
           Referer: 'https://www.noon.com/egypt-ar/',
         },
       },
-      12000
+      NOON_TIMEOUT_MS,
+      'بحث Noon Egypt'
     );
 
     if (!res.ok) {
@@ -678,7 +724,8 @@ async function searchJumiaEgypt(
           'Accept-Language': 'ar-EG,ar;q=0.9,en-US;q=0.8',
         },
       },
-      12000
+      JUMIA_TIMEOUT_MS,
+      'بحث Jumia Egypt'
     );
 
     if (!res.ok) {
@@ -937,8 +984,14 @@ Deno.serve(async (req: Request) => {
     };
     let parsedMimeType = 'image/jpeg';
 
+    const requestedPlatform = String(body?.platform || '').trim().toLowerCase() as PlatformKey;
+    const isSinglePlatform =
+      (action === 'search_platform' || action === 'search_keywords') &&
+      (requestedPlatform === 'amazon' || requestedPlatform === 'noon' || requestedPlatform === 'jumia');
+
     // Analyze image when action is 'analyze' or 'search' (and image is provided without skip)
-    if (action !== 'search_keywords') {
+    let analyzeMs: number | undefined;
+    if (action !== 'search_keywords' && action !== 'search_platform') {
       if (!imageDataUrl) {
         return jsonResponse({ success: false, error: 'يرجى رفع صورة منتج صالحة.' }, 400);
       }
@@ -951,7 +1004,11 @@ Deno.serve(async (req: Request) => {
       }
       parsedMimeType = parsed.mimeType;
 
+      const analyzeStart = Date.now();
       recognizedProduct = await analyzeImageWithGemini(parsed.base64, parsed.mimeType);
+      analyzeMs = Date.now() - analyzeStart;
+      console.log(`[image-competitor-search] stage=analyze status=ok durationMs=${analyzeMs} keywords=${recognizedProduct.keywords.length}`);
+
       if (incomingKeywords.length > 0) {
         recognizedProduct.keywords = incomingKeywords;
       }
@@ -962,6 +1019,8 @@ Deno.serve(async (req: Request) => {
           step: 'recognized',
           recognizedProduct,
           keywords: recognizedProduct.keywords,
+          timingMs: analyzeMs,
+          timings: { analyzeMs },
         });
       }
     }
@@ -977,11 +1036,75 @@ Deno.serve(async (req: Request) => {
       }, 400);
     }
 
-    const [amazonRes, noonRes, jumiaRes] = await Promise.all([
-      searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, authUser?.id || null),
-      searchNoonEgypt(queries, recognizedProduct, activeKeywords),
-      searchJumiaEgypt(queries, recognizedProduct, activeKeywords),
+    const runTimedPlatform = async (
+      key: PlatformKey,
+      fn: () => Promise<PlatformResult>
+    ): Promise<{ result: PlatformResult; durationMs: number }> => {
+      const start = Date.now();
+      try {
+        const res = await fn();
+        const durationMs = Date.now() - start;
+        console.log(
+          `[image-competitor-search] stage=${key} status=${res.status} count=${res.items.length} durationMs=${durationMs}${
+            res.errorDetail ? ` error="${res.errorDetail}"` : ''
+          }`
+        );
+        return { result: res, durationMs };
+      } catch (err: any) {
+        const durationMs = Date.now() - start;
+        const detail = formatStageError(err, key);
+        console.warn(`[image-competitor-search] stage=${key} status=error durationMs=${durationMs} error="${detail}"`);
+        return {
+          durationMs,
+          result: {
+            platform: key,
+            status: 'error',
+            message: PLATFORM_ERROR_MESSAGE,
+            errorDetail: detail,
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          },
+        };
+      }
+    };
+
+    if (isSinglePlatform) {
+      const runner =
+        requestedPlatform === 'amazon'
+          ? () => searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, authUser?.id || null)
+          : requestedPlatform === 'noon'
+            ? () => searchNoonEgypt(queries, recognizedProduct, activeKeywords)
+            : () => searchJumiaEgypt(queries, recognizedProduct, activeKeywords);
+      const { result, durationMs } = await runTimedPlatform(requestedPlatform, runner);
+      return jsonResponse({
+        success: true,
+        platform: requestedPlatform,
+        result,
+        queriesUsed: queries,
+        timingMs: durationMs,
+        timings: { [`${requestedPlatform}Ms`]: durationMs },
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const [amazonTimed, noonTimed, jumiaTimed] = await Promise.all([
+      runTimedPlatform('amazon', () =>
+        searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, authUser?.id || null)
+      ),
+      runTimedPlatform('noon', () => searchNoonEgypt(queries, recognizedProduct, activeKeywords)),
+      runTimedPlatform('jumia', () => searchJumiaEgypt(queries, recognizedProduct, activeKeywords)),
     ]);
+
+    const amazonRes = amazonTimed.result;
+    const noonRes = noonTimed.result;
+    const jumiaRes = jumiaTimed.result;
+    const stageTimings = {
+      ...(typeof analyzeMs === 'number' ? { analyzeMs } : {}),
+      amazonMs: amazonTimed.durationMs,
+      noonMs: noonTimed.durationMs,
+      jumiaMs: jumiaTimed.durationMs,
+    };
 
     const platforms: Record<PlatformKey, PlatformResult> = {
       amazon: amazonRes,
@@ -1071,6 +1194,7 @@ Deno.serve(async (req: Request) => {
       platforms,
       overallLowest,
       totalResults: allItems.length,
+      timings: stageTimings,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
