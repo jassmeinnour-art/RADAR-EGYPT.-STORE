@@ -623,19 +623,31 @@ export default function ImageCompetitorSearchPage({
 
   const platformStatusSummary = useMemo(() => {
     if (!platforms) {
-      return { okCount: 0, emptyCount: 0, errorCount: 0, notEnabledCount: 0, allVerifiedEmpty: false };
+      return {
+        okCount: 0,
+        emptyCount: 0,
+        errorCount: 0,
+        notEnabledCount: 0,
+        blockedCount: 0,
+        unavailableCount: 0,
+        allVerifiedEmpty: false,
+      };
     }
     const vals = PLATFORM_ORDER.map((k) => platforms[k]);
     const okCount = vals.filter((v) => v.status === 'ok').length;
     const emptyCount = vals.filter((v) => v.status === 'empty').length;
     const errorCount = vals.filter((v) => v.status === 'error').length;
     const notEnabledCount = vals.filter((v) => v.status === 'not_enabled').length;
+    const blockedCount = vals.filter((v) => v.status === 'blocked').length;
+    const unavailableCount = errorCount + notEnabledCount + blockedCount;
     return {
       okCount,
       emptyCount,
       errorCount,
       notEnabledCount,
-      allVerifiedEmpty: totalResultsCount === 0 && emptyCount === 3 && errorCount === 0 && notEnabledCount === 0,
+      blockedCount,
+      unavailableCount,
+      allVerifiedEmpty: totalResultsCount === 0 && emptyCount === 3 && unavailableCount === 0,
     };
   }, [platforms, totalResultsCount]);
 
@@ -927,7 +939,7 @@ export default function ImageCompetitorSearchPage({
                 )}
                 {phase === 'done' && (
                   <>
-                    {platformStatusSummary.errorCount > 0 || platformStatusSummary.notEnabledCount > 0 ? (
+                    {platformStatusSummary.unavailableCount > 0 ? (
                       <AlertCircle
                         className={`w-4 h-4 shrink-0 ${
                           totalResultsCount > 0 ? 'text-amber-400' : 'text-rose-400'
@@ -940,15 +952,15 @@ export default function ImageCompetitorSearchPage({
                       className={
                         totalResultsCount > 0
                           ? 'text-emerald-300'
-                          : platformStatusSummary.errorCount > 0 || platformStatusSummary.notEnabledCount > 0
+                          : platformStatusSummary.unavailableCount > 0
                           ? 'text-rose-300'
                           : 'text-amber-200'
                       }
                     >
                       {totalResultsCount > 0
                         ? `تم البحث — ${totalResultsCount} نتيجة من ${platformStatusSummary.okCount + platformStatusSummary.emptyCount} من 3 منصات`
-                        : platformStatusSummary.errorCount > 0 || platformStatusSummary.notEnabledCount > 0
-                        ? `تعذر إتمام البحث في ${platformStatusSummary.errorCount + platformStatusSummary.notEnabledCount} من 3 منصات — راجع سبب كل منصة أدناه`
+                        : platformStatusSummary.unavailableCount > 0
+                        ? `تعذر إتمام البحث في ${platformStatusSummary.unavailableCount} من 3 منصات — راجع سبب كل منصة أدناه`
                         : 'تم البحث فعليًا في جميع المنصات — 0 نتائج مطابقة'}
                     </span>
                   </>
@@ -1030,6 +1042,8 @@ export default function ImageCompetitorSearchPage({
                             ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
                             : status === 'error'
                             ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                            : status === 'blocked'
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
                             : status === 'not_enabled'
                             ? 'bg-slate-800/80 border-slate-700 text-slate-300'
                             : status === 'ok'
@@ -1048,6 +1062,7 @@ export default function ImageCompetitorSearchPage({
                             : '—'}
                           {!loading && status === 'ok' ? ` • ${pRes?.items.length || 0}` : ''}
                           {!loading && status === 'error' ? ' • خطأ' : ''}
+                          {!loading && status === 'blocked' ? ' • تمنع الجلب' : ''}
                           {!loading && status === 'not_enabled' ? ' • غير مفعّل' : ''}
                         </div>
                       </div>
@@ -1288,6 +1303,8 @@ export default function ImageCompetitorSearchPage({
                     <div className="text-lg font-black text-white font-mono">
                       {res.lowestPrice
                         ? `${res.lowestPrice.toLocaleString()} ج.م`
+                        : res.status === 'blocked'
+                        ? 'تمنع الجلب حاليًا'
                         : res.status === 'error'
                         ? 'فشل الاتصال'
                         : res.status === 'not_enabled'
@@ -1295,10 +1312,12 @@ export default function ImageCompetitorSearchPage({
                         : '—'}
                     </div>
                     <div className="text-[11px] text-slate-400 truncate">
-                      {res.status === 'not_enabled'
+                      {res.status === 'blocked'
+                        ? res.message || 'جوميا تمنع جلب النتائج حاليًا'
+                        : res.status === 'not_enabled'
                         ? 'بحث هذه المنصة غير مفعّل بعد'
                         : res.status === 'error'
-                        ? res.errorDetail || PLATFORM_ERROR_TEXT
+                        ? res.errorDetail || res.message || PLATFORM_ERROR_TEXT
                         : `${res.items.length} نتيجة${res.lowestSeller ? ` • ${res.lowestSeller}` : ''}`}
                     </div>
                   </div>
@@ -1388,8 +1407,21 @@ export default function ImageCompetitorSearchPage({
                     <span
                       className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-bold ${accent.badge}`}
                     >
-                      {orderedItems.length} منتج
+                      {section.status === 'blocked'
+                        ? 'محجوب من المنصة'
+                        : section.status === 'error'
+                        ? 'فشل الاتصال'
+                        : section.status === 'not_enabled'
+                        ? 'غير مفعّل'
+                        : `${orderedItems.length} منتج`}
                     </span>
+                    {typeof stageTimings[`${platformKey}Ms` as const] === 'number' && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-950/70 border border-slate-700 text-[10px] font-mono text-slate-300">
+                        {(stageTimings[`${platformKey}Ms` as const] as number) < 1000
+                          ? `${stageTimings[`${platformKey}Ms` as const]}ms`
+                          : `${((stageTimings[`${platformKey}Ms` as const] as number) / 1000).toFixed(2)}s`}
+                      </span>
+                    )}
                   </div>
                   {section.lowestPrice && (
                     <span className="text-xs font-bold text-emerald-300 font-mono">
@@ -1416,6 +1448,21 @@ export default function ImageCompetitorSearchPage({
                     <div className="flex items-center justify-center gap-2 py-8 text-xs font-bold text-sky-300">
                       <RefreshCw className="w-4 h-4 animate-spin" />
                       <span>جاري البحث في {PLATFORM_LABELS_AR[platformKey]}...</span>
+                    </div>
+                  ) : section.status === 'blocked' ? (
+                    <div
+                      data-testid={`platform-blocked-${platformKey}`}
+                      className="flex flex-col items-center justify-center text-center py-8 gap-2 bg-amber-950/20 border border-amber-500/25 rounded-2xl px-4"
+                    >
+                      <AlertCircle className="w-7 h-7 text-amber-400" />
+                      <p className="text-sm font-black text-amber-200">
+                        {section.message || 'جوميا تمنع جلب النتائج حاليًا'}
+                      </p>
+                      {section.errorDetail && (
+                        <p className="text-[11px] text-slate-300 max-w-xl break-words" dir="ltr">
+                          {section.errorDetail}
+                        </p>
+                      )}
                     </div>
                   ) : section.status === 'not_enabled' ? (
                     <div

@@ -53,7 +53,7 @@ interface CompetitorItem {
 
 interface PlatformResult {
   platform: PlatformKey;
-  status: 'ok' | 'empty' | 'error' | 'not_enabled';
+  status: 'ok' | 'empty' | 'error' | 'not_enabled' | 'blocked';
   message?: string;
   errorDetail?: string;
   queriesTried?: string[];
@@ -417,36 +417,407 @@ async function analyzeImageWithGemini(base64: string, mimeType: string): Promise
   };
 }
 
-async function getAmazonAccessTokenForUser(
+function pickFirstNonEmpty(...values: Array<unknown>): string {
+  for (const val of values) {
+    if (val !== undefined && val !== null) {
+      const str = String(val).trim();
+      if (str.length > 0 && str !== 'undefined' && str !== 'null') {
+        return str;
+      }
+    }
+  }
+  return '';
+}
+
+function mergeSettingsRows(rows: any[]): Record<string, any> {
+  const merged: Record<string, any> = {};
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    if (typeof row.key === 'string' && row.value !== undefined && row.value !== null && String(row.value).trim() !== '') {
+      merged[row.key.trim()] = row.value;
+    }
+    if (typeof row.name === 'string' && row.value !== undefined && row.value !== null && String(row.value).trim() !== '') {
+      merged[row.name.trim()] = row.value;
+    }
+    for (const [k, v] of Object.entries(row)) {
+      if (v !== undefined && v !== null && String(v).trim() !== '' && merged[k] === undefined) {
+        merged[k] = v;
+      }
+    }
+  }
+  return merged;
+}
+
+const spTextEncoder = new TextEncoder();
+
+function spToHex(buffer: ArrayBuffer | Uint8Array): string {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function spSha256Hex(message: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', spTextEncoder.encode(message));
+  return spToHex(digest);
+}
+
+async function spHmacSha256(key: ArrayBuffer | Uint8Array | string, message: string): Promise<ArrayBuffer> {
+  const keyBytes = typeof key === 'string' ? spTextEncoder.encode(key) : key;
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return crypto.subtle.sign('HMAC', cryptoKey, spTextEncoder.encode(message));
+}
+
+function spEncodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+}
+
+function spFormatAmzDate(date: Date = new Date()): { amzDate: string; dateStamp: string } {
+  const iso = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  return { amzDate: iso, dateStamp: iso.slice(0, 8) };
+}
+
+async function buildSpApiCatalogHeaders(params: {
+  method: 'GET' | 'POST';
+  url: string;
+  accessToken: string;
+  region: string;
+  awsAccessKeyId?: string;
+  awsSecretAccessKey?: string;
+  awsSessionToken?: string;
+  applicationId?: string;
+}): Promise<Record<string, string>> {
+  const parsedUrl = new URL(params.url);
+  const { amzDate, dateStamp } = spFormatAmzDate();
+  const baseHeaders: Record<string, string> = {
+    'x-amz-access-token': params.accessToken,
+    'x-amz-date': amzDate,
+    Accept: 'application/json',
+    'User-Agent': params.applicationId
+      ? `MerchantRadarEgypt/2.8.0 (AppId=${params.applicationId}; Language=Deno)`
+      : 'MerchantRadarEgypt/2.8.0 (Language=Deno)',
+  };
+  if (params.awsSessionToken) {
+    baseHeaders['x-amz-security-token'] = params.awsSessionToken;
+  }
+  if (params.awsAccessKeyId && params.awsSecretAccessKey) {
+    const signHeadersMap: Record<string, string> = {
+      host: parsedUrl.host,
+      'x-amz-access-token': params.accessToken,
+      'x-amz-date': amzDate,
+    };
+    if (params.awsSessionToken) {
+      signHeadersMap['x-amz-security-token'] = params.awsSessionToken;
+    }
+    const sortedHeaderKeys = Object.keys(signHeadersMap).sort();
+    const canonicalHeaders = sortedHeaderKeys
+      .map((k) => `${k}:${signHeadersMap[k].trim().replace(/\s+/g, ' ')}\n`)
+      .join('');
+    const signedHeaders = sortedHeaderKeys.join(';');
+    const canonicalUri =
+      parsedUrl.pathname
+        .split('/')
+        .map((seg) => spEncodeRfc3986(decodeURIComponent(seg)))
+        .join('/') || '/';
+    const queryPairs: Array<[string, string]> = [];
+    parsedUrl.searchParams.forEach((value, key) => {
+      queryPairs.push([spEncodeRfc3986(key), spEncodeRfc3986(value)]);
+    });
+    queryPairs.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+    const canonicalQueryString = queryPairs.map(([k, v]) => `${k}=${v}`).join('&');
+    const payloadHash = await spSha256Hex('');
+    const canonicalRequest = [
+      params.method,
+      canonicalUri,
+      canonicalQueryString,
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join('\n');
+    const service = 'execute-api';
+    const credentialScope = `${dateStamp}/${params.region}/${service}/aws4_request`;
+    const hashedCanonicalRequest = await spSha256Hex(canonicalRequest);
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, credentialScope, hashedCanonicalRequest].join('\n');
+    const kDate = await spHmacSha256(`AWS4${params.awsSecretAccessKey}`, dateStamp);
+    const kRegion = await spHmacSha256(kDate, params.region);
+    const kService = await spHmacSha256(kRegion, service);
+    const kSigning = await spHmacSha256(kService, 'aws4_request');
+    const signature = spToHex(await spHmacSha256(kSigning, stringToSign));
+    baseHeaders['Authorization'] =
+      `AWS4-HMAC-SHA256 Credential=${params.awsAccessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  }
+  return baseHeaders;
+}
+
+interface ResolvedAmazonSpApiContext {
+  accessToken: string;
+  marketplaceId: string;
+  spHost: string;
+  awsRegion: string;
+  awsAccessKeyId: string;
+  awsSecretAccessKey: string;
+  awsSessionToken: string;
+  applicationId: string;
+}
+
+async function resolveAndObtainAmazonAccessToken(
   supabaseAdmin: ReturnType<typeof createClient> | null,
   traderId: string | null,
   userId: string | null
-): Promise<string> {
-  const clientId = Deno.env.get('AMAZON_LWA_CLIENT_ID') || Deno.env.get('SP_API_CLIENT_ID') || '';
-  const clientSecret = Deno.env.get('AMAZON_LWA_CLIENT_SECRET') || Deno.env.get('SP_API_CLIENT_SECRET') || '';
-  let refreshToken = Deno.env.get('AMAZON_REFRESH_TOKEN') || Deno.env.get('SP_API_REFRESH_TOKEN') || '';
+): Promise<ResolvedAmazonSpApiContext> {
+  // Replicate amazon-sp-api-sync multi-source resolution: settings table + marketer_sp_api_settings + traders + Deno.env Secrets
+  let s: Record<string, any> = {};
+  let dbTrader: Record<string, any> | null = null;
+  let marketerSettings: Record<string, any> | null = null;
 
-  if (supabaseAdmin && (traderId || userId)) {
-    let query = supabaseAdmin.from('traders').select('refresh_token, seller_id, user_id').not('refresh_token', 'is', null);
-    if (traderId) {
-      query = query.or(`id.eq.${traderId},seller_id.eq.${traderId}`);
-    } else if (userId) {
-      query = query.eq('user_id', userId);
+  if (supabaseAdmin) {
+    try {
+      const { data: primaryRow } = await supabaseAdmin
+        .from('settings')
+        .select('*')
+        .eq('id', 'amazon_sp_api_settings')
+        .maybeSingle();
+      const { data: allRows } = await supabaseAdmin.from('settings').select('*').limit(25);
+      const orderedRows = [
+        ...(primaryRow ? [primaryRow] : []),
+        ...(Array.isArray(allRows) ? allRows : []),
+      ];
+      s = mergeSettingsRows(orderedRows);
+    } catch {
+      // non-fatal
     }
-    const { data: rows } = await query.limit(1);
-    const traderToken = String(rows?.[0]?.refresh_token || '').trim();
-    if (traderToken) refreshToken = traderToken;
+
+    try {
+      if (traderId && traderId !== 'all') {
+        const { data: byId } = await supabaseAdmin
+          .from('traders')
+          .select('*')
+          .or(`id.eq.${traderId},seller_id.eq.${traderId}`)
+          .limit(1);
+        if (Array.isArray(byId) && byId.length > 0) dbTrader = byId[0];
+      }
+      if (!dbTrader && userId) {
+        const { data: userTraders } = await supabaseAdmin
+          .from('traders')
+          .select('*')
+          .eq('user_id', userId)
+          .limit(10);
+        if (Array.isArray(userTraders) && userTraders.length > 0) {
+          dbTrader =
+            userTraders.find((t: any) => t?.amazon_refresh_token || t?.refresh_token || t?.api_keys?.amazon?.refreshToken) ||
+            userTraders[0];
+        }
+      }
+      if (!dbTrader) {
+        const { data: anyTraders } = await supabaseAdmin
+          .from('traders')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(15);
+        if (Array.isArray(anyTraders) && anyTraders.length > 0) {
+          dbTrader =
+            anyTraders.find((t: any) => {
+              const tok = pickFirstNonEmpty(
+                t?.amazon_refresh_token,
+                t?.refresh_token,
+                t?.api_keys?.amazon?.refreshToken,
+                t?.api_keys?.amazon?.refresh_token
+              );
+              return Boolean(tok) && !tok.startsWith('ENC_LWA_V1:');
+            }) ||
+            anyTraders.find((t: any) => t?.amazon_refresh_token || t?.refresh_token) ||
+            null;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+
+    const resolvedUid = userId || String(dbTrader?.user_id || '').trim();
+    if (resolvedUid) {
+      try {
+        const { data: mRow } = await supabaseAdmin
+          .from('marketer_sp_api_settings')
+          .select('*')
+          .eq('user_id', resolvedUid)
+          .maybeSingle();
+        if (mRow) marketerSettings = mRow;
+      } catch {
+        // non-fatal
+      }
+    }
   }
 
+  const effectiveKeyMode = marketerSettings?.key_mode === 'custom' ? 'custom' : 'shared';
+  const mSecretRaw = pickFirstNonEmpty(marketerSettings?.client_secret, marketerSettings?.client_secret_encrypted);
+  const usableMarketerSecret = mSecretRaw.startsWith('ENC_LWA_V1:') ? '' : mSecretRaw;
+
+  const clientId =
+    effectiveKeyMode === 'custom'
+      ? pickFirstNonEmpty(
+          marketerSettings?.client_id,
+          Deno.env.get('SP_API_CLIENT_ID'),
+          Deno.env.get('AMAZON_CLIENT_ID'),
+          Deno.env.get('AMAZON_LWA_CLIENT_ID'),
+          Deno.env.get('CLIENT_ID'),
+          Deno.env.get('LWA_CLIENT_ID'),
+          s.sp_api_client_id,
+          s.SP_API_CLIENT_ID,
+          s.client_id,
+          s.clientId,
+          s.amazon_client_id,
+          s.AMAZON_CLIENT_ID
+        )
+      : pickFirstNonEmpty(
+          Deno.env.get('SP_API_CLIENT_ID'),
+          Deno.env.get('AMAZON_CLIENT_ID'),
+          Deno.env.get('AMAZON_LWA_CLIENT_ID'),
+          Deno.env.get('CLIENT_ID'),
+          Deno.env.get('LWA_CLIENT_ID'),
+          s.sp_api_client_id,
+          s.SP_API_CLIENT_ID,
+          s.client_id,
+          s.clientId,
+          s.CLIENT_ID,
+          s.amazon_client_id,
+          s.AMAZON_CLIENT_ID,
+          s.lwa_client_id,
+          s.LWA_CLIENT_ID
+        );
+
+  const clientSecret =
+    effectiveKeyMode === 'custom'
+      ? pickFirstNonEmpty(
+          usableMarketerSecret,
+          Deno.env.get('SP_API_CLIENT_SECRET'),
+          Deno.env.get('AMAZON_CLIENT_SECRET'),
+          Deno.env.get('AMAZON_LWA_CLIENT_SECRET'),
+          Deno.env.get('CLIENT_SECRET'),
+          Deno.env.get('LWA_CLIENT_SECRET'),
+          s.sp_api_client_secret,
+          s.SP_API_CLIENT_SECRET,
+          s.client_secret,
+          s.clientSecret,
+          s.amazon_client_secret,
+          s.AMAZON_CLIENT_SECRET
+        )
+      : pickFirstNonEmpty(
+          Deno.env.get('SP_API_CLIENT_SECRET'),
+          Deno.env.get('AMAZON_CLIENT_SECRET'),
+          Deno.env.get('AMAZON_LWA_CLIENT_SECRET'),
+          Deno.env.get('CLIENT_SECRET'),
+          Deno.env.get('LWA_CLIENT_SECRET'),
+          s.sp_api_client_secret,
+          s.SP_API_CLIENT_SECRET,
+          s.client_secret,
+          s.clientSecret,
+          s.CLIENT_SECRET,
+          s.amazon_client_secret,
+          s.AMAZON_CLIENT_SECRET,
+          s.lwa_client_secret,
+          s.LWA_CLIENT_SECRET
+        );
+
+  const refreshToken = pickFirstNonEmpty(
+    dbTrader?.amazon_refresh_token,
+    dbTrader?.refresh_token,
+    dbTrader?.api_keys?.amazon?.refreshToken,
+    dbTrader?.api_keys?.amazon?.refresh_token,
+    s.refresh_token,
+    s.refreshToken,
+    s.amazon_refresh_token,
+    s.AMAZON_REFRESH_TOKEN,
+    Deno.env.get('SP_API_REFRESH_TOKEN'),
+    Deno.env.get('AMAZON_REFRESH_TOKEN'),
+    Deno.env.get('REFRESH_TOKEN')
+  );
+
+  const applicationId = pickFirstNonEmpty(
+    marketerSettings?.application_id,
+    s.application_id,
+    s.applicationId,
+    s.AMAZON_APP_ID,
+    Deno.env.get('AMAZON_APP_ID'),
+    Deno.env.get('AMAZON_APPLICATION_ID'),
+    Deno.env.get('SP_API_APP_ID')
+  );
+
+  const marketplaceId =
+    pickFirstNonEmpty(
+      dbTrader?.marketplace_id,
+      marketerSettings?.marketplace_id,
+      s.marketplace_id,
+      s.AMAZON_MARKETPLACE_ID,
+      Deno.env.get('AMAZON_MARKETPLACE_ID'),
+      Deno.env.get('SP_API_MARKETPLACE_ID')
+    ) || AMAZON_EG_MARKETPLACE_ID;
+
+  const regionRaw = pickFirstNonEmpty(s.region, s.aws_region, Deno.env.get('AMAZON_REGION'), Deno.env.get('AWS_REGION'), 'eu-west-1').toLowerCase();
+  const awsRegion =
+    regionRaw === 'us-east-1' || regionRaw === 'na'
+      ? 'us-east-1'
+      : regionRaw === 'us-west-2' || regionRaw === 'fe'
+        ? 'us-west-2'
+        : 'eu-west-1';
+  const spHost =
+    awsRegion === 'us-east-1'
+      ? 'https://sellingpartnerapi-na.amazon.com'
+      : awsRegion === 'us-west-2'
+        ? 'https://sellingpartnerapi-fe.amazon.com'
+        : AMAZON_SP_API_HOST;
+
+  const awsAccessKeyId = pickFirstNonEmpty(
+    s.aws_access_key_id,
+    s.sp_api_aws_access_key_id,
+    Deno.env.get('SP_API_AWS_ACCESS_KEY_ID'),
+    Deno.env.get('AWS_ACCESS_KEY_ID'),
+    Deno.env.get('AMAZON_AWS_ACCESS_KEY_ID')
+  );
+  const awsSecretAccessKey = pickFirstNonEmpty(
+    s.aws_secret_access_key,
+    s.sp_api_aws_secret_key,
+    Deno.env.get('SP_API_AWS_SECRET_ACCESS_KEY'),
+    Deno.env.get('SP_API_AWS_SECRET_KEY'),
+    Deno.env.get('AWS_SECRET_ACCESS_KEY'),
+    Deno.env.get('AMAZON_AWS_SECRET_ACCESS_KEY')
+  );
+  const awsSessionToken = pickFirstNonEmpty(
+    s.aws_session_token,
+    Deno.env.get('AWS_SESSION_TOKEN'),
+    Deno.env.get('SP_API_AWS_SESSION_TOKEN')
+  );
+
+  console.log(
+    `[image-competitor-search] amazon creds hasClientId=${Boolean(clientId)} hasClientSecret=${Boolean(
+      clientSecret
+    )} hasRefreshToken=${Boolean(refreshToken)} keyMode=${effectiveKeyMode} traderFound=${Boolean(
+      dbTrader?.id
+    )} marketplace=${marketplaceId}`
+  );
+
   if (!clientId || !clientSecret || !refreshToken) {
-    throw new Error('بيانات ربط Amazon SP-API (LWA Client ID/Secret أو Refresh Token) غير مكتملة.');
+    console.warn('[image-competitor-search] amazon access_token=failed reason=missing_credentials');
+    throw new Error(
+      `فشل الحصول على Access Token — بيانات ربط Amazon SP-API غير مكتملة (ClientID:${Boolean(
+        clientId
+      )}, Secret:${Boolean(clientSecret)}, RefreshToken:${Boolean(refreshToken)}).`
+    );
   }
 
   const res = await fetchWithTimeout(
     'https://api.amazon.com/auth/o2/token',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        Accept: 'application/json',
+      },
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
@@ -458,16 +829,34 @@ async function getAmazonAccessTokenForUser(
     'مصادقة Amazon LWA'
   );
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`فشل LWA token (${res.status}): ${errText.slice(0, 200)}`);
+  const lwaRaw = await res.text().catch(() => '');
+  let json: any = null;
+  try {
+    json = lwaRaw ? JSON.parse(lwaRaw) : null;
+  } catch {
+    json = null;
   }
 
-  const json = await res.json();
-  if (!json?.access_token) {
-    throw new Error('استجابة LWA لم تتضمن access_token.');
+  if (!res.ok || !json?.access_token) {
+    const errCode = String(json?.error || `http_${res.status}`);
+    const errDesc = String(json?.error_description || json?.message || lwaRaw.slice(0, 180)).trim();
+    console.warn(
+      `[image-competitor-search] amazon access_token=failed status=${res.status} code=${errCode}`
+    );
+    throw new Error(`فشل الحصول على Access Token من Amazon LWA (HTTP ${res.status} - ${errCode}): ${errDesc}`);
   }
-  return String(json.access_token);
+
+  console.log(`[image-competitor-search] amazon access_token=obtained status=${res.status} marketplace=${marketplaceId}`);
+  return {
+    accessToken: String(json.access_token),
+    marketplaceId,
+    spHost,
+    awsRegion,
+    awsAccessKeyId,
+    awsSecretAccessKey,
+    awsSessionToken,
+    applicationId,
+  };
 }
 
 async function searchAmazonEgypt(
@@ -479,7 +868,8 @@ async function searchAmazonEgypt(
   userId: string | null
 ): Promise<PlatformResult> {
   try {
-    const accessToken = await getAmazonAccessTokenForUser(supabaseAdmin, traderId, userId);
+    const spCtx = await resolveAndObtainAmazonAccessToken(supabaseAdmin, traderId, userId);
+    const accessToken = spCtx.accessToken;
     const activeQueries = queries.filter((q) => q && q.trim().length >= 2).slice(0, 4);
     if (activeQueries.length === 0) {
       return { platform: 'amazon', status: 'empty', queriesTried: [], items: [], lowestPrice: null, lowestSeller: null };
@@ -492,30 +882,35 @@ async function searchAmazonEgypt(
 
     for (const query of activeQueries) {
       queriesTried.push(query);
-      const url = new URL(`${AMAZON_SP_API_HOST}/catalog/2022-04-01/items`);
-      url.searchParams.set('marketplaceIds', AMAZON_EG_MARKETPLACE_ID);
+      const url = new URL(`${spCtx.spHost}/catalog/2022-04-01/items`);
+      url.searchParams.set('marketplaceIds', spCtx.marketplaceId);
       url.searchParams.set('keywords', query);
       url.searchParams.set('includedData', 'summaries,images,attributes,salesRanks');
       url.searchParams.set('pageSize', '15');
 
+      const catHeaders = await buildSpApiCatalogHeaders({
+        method: 'GET',
+        url: url.toString(),
+        accessToken,
+        region: spCtx.awsRegion,
+        awsAccessKeyId: spCtx.awsAccessKeyId,
+        awsSecretAccessKey: spCtx.awsSecretAccessKey,
+        awsSessionToken: spCtx.awsSessionToken,
+        applicationId: spCtx.applicationId,
+      });
+
       const res = await fetchWithTimeout(
         url.toString(),
-        {
-          method: 'GET',
-          headers: {
-            'x-amz-access-token': accessToken,
-            Accept: 'application/json',
-          },
-        },
+        { method: 'GET', headers: catHeaders },
         AMAZON_CATALOG_TIMEOUT_MS,
         'بحث Amazon SP-API Catalog'
       );
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        lastError = `SP-API HTTP ${res.status}: ${errText.slice(0, 200)}`;
+        lastError = `تم الحصول على Access Token، لكن Catalog API أعاد HTTP ${res.status} (${spCtx.marketplaceId}): ${errText.slice(0, 200)}`;
         console.warn(
-          `[image-competitor-search] amazon query="${query}" marketplace=${AMAZON_EG_MARKETPLACE_ID} status=${res.status}`
+          `[image-competitor-search] amazon catalog_api query="${query}" marketplace=${spCtx.marketplaceId} httpStatus=${res.status}`
         );
         if (res.status === 401 || res.status === 403) {
           return {
@@ -535,7 +930,7 @@ async function searchAmazonEgypt(
       const data = await res.json();
       const batch: any[] = Array.isArray(data?.items) ? data.items : [];
       console.log(
-        `[image-competitor-search] amazon query="${query}" marketplace=${AMAZON_EG_MARKETPLACE_ID} status=200 count=${batch.length}`
+        `[image-competitor-search] amazon catalog_api query="${query}" marketplace=${spCtx.marketplaceId} httpStatus=${res.status} count=${batch.length}`
       );
       for (const it of batch) {
         const asin = String(it?.asin || '').trim();
@@ -567,20 +962,25 @@ async function searchAmazonEgypt(
 
     if (asins.length > 0) {
       try {
-        const pricingUrl = new URL(`${AMAZON_SP_API_HOST}/products/pricing/v0/price`);
-        pricingUrl.searchParams.set('MarketplaceId', AMAZON_EG_MARKETPLACE_ID);
+        const pricingUrl = new URL(`${spCtx.spHost}/products/pricing/v0/price`);
+        pricingUrl.searchParams.set('MarketplaceId', spCtx.marketplaceId);
         pricingUrl.searchParams.set('ItemType', 'Asin');
         pricingUrl.searchParams.set('Asins', asins.join(','));
 
+        const pHeaders = await buildSpApiCatalogHeaders({
+          method: 'GET',
+          url: pricingUrl.toString(),
+          accessToken,
+          region: spCtx.awsRegion,
+          awsAccessKeyId: spCtx.awsAccessKeyId,
+          awsSecretAccessKey: spCtx.awsSecretAccessKey,
+          awsSessionToken: spCtx.awsSessionToken,
+          applicationId: spCtx.applicationId,
+        });
+
         const pRes = await fetchWithTimeout(
           pricingUrl.toString(),
-          {
-            method: 'GET',
-            headers: {
-              'x-amz-access-token': accessToken,
-              Accept: 'application/json',
-            },
-          },
+          { method: 'GET', headers: pHeaders },
           AMAZON_PRICING_TIMEOUT_MS,
           'أسعار Amazon SP-API Pricing'
         );
@@ -679,87 +1079,135 @@ async function searchNoonEgypt(
   const items: CompetitorItem[] = [];
   let lastError = '';
 
+  const buildNoonEndpoints = (q: string) => {
+    const isLatin = /^[\x00-\x7F]+$/.test(q);
+    return [
+      {
+        url: `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(q)}&limit=15&page=1`,
+        locale: isLatin ? 'en-eg' : 'ar-eg',
+      },
+      {
+        url: `https://www.noon.com/_svc/catalog/api/v3/u/${isLatin ? 'egypt-en' : 'egypt-ar'}/search/?q=${encodeURIComponent(q)}`,
+        locale: isLatin ? 'en-eg' : 'ar-eg',
+      },
+    ];
+  };
+
   try {
     for (const query of activeQueries) {
       queriesTried.push(query);
-      const url = `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(query)}&limit=15&page=1`;
-      try {
-        const res = await fetchWithTimeout(
-          url,
-          {
-            method: 'GET',
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-              Accept: 'application/json',
-              'x-locale': 'ar-eg',
-              'x-country': 'eg',
-              Referer: 'https://www.noon.com/egypt-ar/',
+      const endpoints = buildNoonEndpoints(query);
+      let querySucceeded = false;
+
+      for (const ep of endpoints) {
+        try {
+          const res = await fetchWithTimeout(
+            ep.url,
+            {
+              method: 'GET',
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+                Accept: 'application/json',
+                'x-locale': ep.locale,
+                'x-country': 'eg',
+                Referer: `https://www.noon.com/${ep.locale === 'en-eg' ? 'egypt-en' : 'egypt-ar'}/`,
+              },
             },
-          },
-          NOON_TIMEOUT_MS,
-          'بحث Noon Egypt'
-        );
+            NOON_TIMEOUT_MS,
+            'بحث Noon Egypt'
+          );
 
-        if (!res.ok) {
-          lastError = `Noon HTTP ${res.status}`;
-          console.warn(`[image-competitor-search] noon query="${query}" status=${res.status}`);
-          continue;
+          const ct = String(res.headers.get('content-type') || '');
+          const rawBody = await res.text().catch(() => '');
+
+          if (!res.ok) {
+            const excerpt = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 260);
+            lastError = `Noon HTTP ${res.status}: ${excerpt || res.statusText || 'خطأ غير محدد'}`;
+            console.warn(
+              `[image-competitor-search] noon full_error query="${query}" url="${ep.url}" httpStatus=${res.status} contentType="${ct}" body="${excerpt}"`
+            );
+            continue;
+          }
+
+          let data: any = null;
+          try {
+            data = rawBody ? JSON.parse(rawBody) : null;
+          } catch {
+            const isChallenge = /Challenge Validation|sec-cpt-if|<html/i.test(rawBody);
+            lastError = isChallenge
+              ? 'Noon WAF Challenge — بحث Noon العام غير متاح عبر API رسمي من هذه البيئة'
+              : `استجابة غير صالحة من Noon (${ct || 'unknown'}): ${rawBody.slice(0, 180)}`;
+            console.warn(
+              `[image-competitor-search] noon non_json query="${query}" url="${ep.url}" contentType="${ct}" body="${rawBody.slice(0, 300)}"`
+            );
+            continue;
+          }
+
+          if (typeof data?.message === 'string' && /unexpected internal error/i.test(data.message)) {
+            lastError = `Noon error: ${data.message}`;
+            console.warn(
+              `[image-competitor-search] noon internal_error query="${query}" url="${ep.url}" payload="${rawBody.slice(0, 400)}"`
+            );
+            continue;
+          }
+
+          querySucceeded = true;
+          const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
+          console.log(`[image-competitor-search] noon query="${query}" status=200 hits=${hits.length} nbHits=${data?.nbHits ?? 0}`);
+
+          for (const hit of hits.slice(0, 15)) {
+            const title = String(hit?.name || '').trim();
+            const sku = String(hit?.sku || '').trim();
+            const slug = String(hit?.url || '').trim();
+            const id = sku || slug;
+            if (!title || !id || seenIds.has(id)) continue;
+            seenIds.add(id);
+
+            const salePrice = parsePriceNumber(hit?.sale_price);
+            const origPrice = parsePriceNumber(hit?.price);
+            const currentPrice = salePrice ?? origPrice;
+            const imageKey = String(hit?.image_key || '').trim();
+            const imageUrl = imageKey
+              ? `https://f.nooncdn.com/p/${imageKey}.jpg`
+              : safeHttpUrl(hit?.image_url);
+            const productUrl = slug
+              ? `https://www.noon.com/egypt-ar/${slug.replace(/^\/+/, '')}/${sku}/p/`
+              : `https://www.noon.com/egypt-ar/search/?q=${encodeURIComponent(sku)}`;
+
+            items.push({
+              platform: 'noon',
+              external_id: id,
+              title,
+              seller_name: String(hit?.seller_name || hit?.brand || 'نون مصر').trim(),
+              price: currentPrice,
+              original_price: salePrice && origPrice && origPrice > salePrice ? origPrice : null,
+              currency: 'EGP',
+              shipping_info: hit?.is_express ? 'شحن إكسبرس (نون)' : null,
+              rating: typeof hit?.product_rating?.value === 'number' ? hit.product_rating.value : null,
+              reviews_count: typeof hit?.product_rating?.count === 'number' ? hit.product_rating.count : null,
+              match_score: computeMatchScore(product, keywords, title, hit?.brand),
+              product_url: safeHttpUrl(productUrl),
+              image_url: safeHttpUrl(imageUrl) || null,
+            });
+            if (items.length >= 15) break;
+          }
+          break;
+        } catch (qErr: any) {
+          lastError = qErr?.message || String(qErr);
+          console.warn(`[image-competitor-search] noon query="${query}" exception="${lastError}"`);
         }
-
-        const data = await res.json();
-        const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
-        console.log(`[image-competitor-search] noon query="${query}" status=200 hits=${hits.length} nbHits=${data?.nbHits ?? 0}`);
-
-        for (const hit of hits.slice(0, 15)) {
-          const title = String(hit?.name || '').trim();
-          const sku = String(hit?.sku || '').trim();
-          const slug = String(hit?.url || '').trim();
-          const id = sku || slug;
-          if (!title || !id || seenIds.has(id)) continue;
-          seenIds.add(id);
-
-          const salePrice = parsePriceNumber(hit?.sale_price);
-          const origPrice = parsePriceNumber(hit?.price);
-          const currentPrice = salePrice ?? origPrice;
-          const imageKey = String(hit?.image_key || '').trim();
-          const imageUrl = imageKey
-            ? `https://f.nooncdn.com/p/${imageKey}.jpg`
-            : safeHttpUrl(hit?.image_url);
-          const productUrl = slug
-            ? `https://www.noon.com/egypt-ar/${slug.replace(/^\/+/, '')}/${sku}/p/`
-            : `https://www.noon.com/egypt-ar/search/?q=${encodeURIComponent(sku)}`;
-
-          items.push({
-            platform: 'noon',
-            external_id: id,
-            title,
-            seller_name: String(hit?.seller_name || hit?.brand || 'نون مصر').trim(),
-            price: currentPrice,
-            original_price: salePrice && origPrice && origPrice > salePrice ? origPrice : null,
-            currency: 'EGP',
-            shipping_info: hit?.is_express ? 'شحن إكسبرس (نون)' : null,
-            rating: typeof hit?.product_rating?.value === 'number' ? hit.product_rating.value : null,
-            reviews_count: typeof hit?.product_rating?.count === 'number' ? hit.product_rating.count : null,
-            match_score: computeMatchScore(product, keywords, title, hit?.brand),
-            product_url: safeHttpUrl(productUrl),
-            image_url: safeHttpUrl(imageUrl) || null,
-          });
-          if (items.length >= 15) break;
-        }
-        if (items.length >= 8) break;
-      } catch (qErr: any) {
-        lastError = qErr?.message || String(qErr);
-        console.warn(`[image-competitor-search] noon query="${query}" error="${lastError}"`);
       }
+
+      if (querySucceeded && items.length >= 8) break;
     }
 
     if (items.length === 0 && lastError) {
       return {
         platform: 'noon',
         status: 'error',
-        message: PLATFORM_ERROR_MESSAGE,
-        errorDetail: lastError,
+        message: 'بحث Noon العام غير متاح عبر API رسمي حاليًا',
+        errorDetail: `${lastError} (بحث نون العام لا يوفر واجهة Search API رسمية ومستقرة لجميع الخوادم)`,
         queriesTried,
         items: [],
         lowestPrice: null,
@@ -781,7 +1229,7 @@ async function searchNoonEgypt(
     return {
       platform: 'noon',
       status: 'error',
-      message: PLATFORM_ERROR_MESSAGE,
+      message: 'بحث Noon العام غير متاح عبر API رسمي حاليًا',
       errorDetail: err?.message || String(err),
       queriesTried,
       items: [],
@@ -815,8 +1263,7 @@ async function searchJumiaEgypt(
         {
           method: 'GET',
           headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'User-Agent': 'MerchantRadarEgypt/2.8.0 (Compatible Catalog Search)',
             Accept: 'text/html',
           },
         },
@@ -824,28 +1271,41 @@ async function searchJumiaEgypt(
         'بحث Jumia Egypt'
       );
 
+      if (res.status === 403) {
+        console.warn(`[image-competitor-search] jumia blocked query="${query}" status=403`);
+        return {
+          platform: 'jumia',
+          status: 'blocked',
+          message: 'جوميا تمنع جلب النتائج حاليًا',
+          errorDetail: 'Jumia HTTP 403 — جوميا تمنع جلب نتائج البحث من السيرفر حاليًا',
+          queriesTried,
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        };
+      }
+
       if (!res.ok) {
-        lastError =
-          res.status === 403
-            ? 'Jumia HTTP 403 (حماية ضد الطلبات الآلية تمنع الجلب من السيرفر حاليًا)'
-            : `Jumia HTTP ${res.status}`;
+        lastError = `Jumia HTTP ${res.status}`;
         console.warn(`[image-competitor-search] jumia query="${query}" status=${res.status}`);
-        if (res.status === 403) {
-          return {
-            platform: 'jumia',
-            status: 'error',
-            message: PLATFORM_ERROR_MESSAGE,
-            errorDetail: lastError,
-            queriesTried,
-            items: [],
-            lowestPrice: null,
-            lowestSeller: null,
-          };
-        }
         continue;
       }
 
       const html = await res.text();
+      if (/cf-browser-verification|Just a moment\.\.\.|\/cdn-cgi\/challenge-platform|Attention Required/i.test(html)) {
+        console.warn(`[image-competitor-search] jumia challenge_page query="${query}"`);
+        return {
+          platform: 'jumia',
+          status: 'blocked',
+          message: 'جوميا تمنع جلب النتائج حاليًا',
+          errorDetail: 'Jumia HTTP 403/Challenge — جوميا تمنع جلب نتائج البحث من السيرفر حاليًا',
+          queriesTried,
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        };
+      }
+
       const articleRegex = /<article[^>]*class="[^"]*prd[^"]*"[^>]*>([\s\S]*?)<\/article>/gi;
       let match: RegExpExecArray | null;
       let foundThisQuery = 0;
