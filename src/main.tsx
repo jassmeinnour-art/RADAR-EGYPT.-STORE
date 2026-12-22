@@ -18,7 +18,18 @@ import { setupPWA } from "./pwaRegister"
 if (typeof window !== 'undefined') {
   const origError = console.error;
   console.error = (...args: any[]) => {
-    const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+    const msg = args
+      .map((a) => {
+        if (a && typeof a === 'object') {
+          try {
+            return (a as any).message || JSON.stringify(a);
+          } catch {
+            return String(a);
+          }
+        }
+        return String(a);
+      })
+      .join(' ');
     if (
       msg.includes('WebSocket') ||
       msg.includes('ws://') ||
@@ -49,21 +60,58 @@ if (typeof window !== 'undefined') {
   });
 }
 
-// Register Service Worker (sw.js)
+// Register Service Worker only in real production standalone hosts; unregister stale SW caches in dev/preview iframes
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
-      .then((registration) => {
-        console.log('[SW] Service Worker registered successfully:', registration.scope);
-      })
-      .catch((error) => {
-        console.warn('[SW] Service Worker registration failed:', error);
-      });
-  });
+  let isIframe = false;
+  try {
+    isIframe = window.self !== window.top;
+  } catch {
+    isIframe = true;
+  }
+  const hostname = window.location.hostname || '';
+  const isDevOrPreview =
+    !import.meta.env.PROD ||
+    hostname.includes('run.app') ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    window.location.port !== '';
 
-  // Handle PWA update events in production
-  if (import.meta.env.PROD) {
+  if (isIframe || isDevOrPreview) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) => {
+          registrations.forEach((reg) => {
+            reg.unregister().catch(() => {});
+          });
+        })
+        .catch(() => {});
+      if ('caches' in window) {
+        window.caches
+          .keys()
+          .then((names) => {
+            names
+              .filter((name) => name.startsWith('radar-'))
+              .forEach((name) => {
+                window.caches.delete(name).catch(() => {});
+              });
+          })
+          .catch(() => {});
+      }
+    });
+  } else {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .then((registration) => {
+          console.log('[SW] Service Worker registered successfully:', registration.scope);
+        })
+        .catch((error) => {
+          console.warn('[SW] Service Worker registration failed:', error);
+        });
+    });
+
+    // Handle PWA update events in production
     setupPWA(() => {
       console.log('تحديث جديد متوفر في تطبيق رادار التاجر الذكي.');
     });
@@ -80,33 +128,33 @@ if (root) {
     (window as any).__RADAR_APP_MOUNTED__ = true;
     ReactDOM.createRoot(root).render(
       <React.StrictMode>
-        <AuthProvider>
-          <PerformanceModeProvider>
-            <ThemeProvider>
-              <LanguageProvider>
-                <AsyncOperationsProvider>
-                  <AudioNotificationProvider>
-                    <VisualCustomizerProvider>
-                      <ErrorBoundary
-                        sectionName="root-app"
-                        sectionTitle="تطبيق رادار مصر"
-                        sectionDescription="حدث استثناء غير متوقع أثناء تشغيل الواجهة. يمكنك النقر على زر إعادة المحاولة لاستعادة الجلسة بأمان."
-                      >
+        <ErrorBoundary
+          sectionName="root-app"
+          sectionTitle="تطبيق رادار مصر"
+          sectionDescription="حدث استثناء غير متوقع أثناء تشغيل الواجهة. يمكنك النقر على زر إعادة المحاولة لاستعادة الجلسة بأمان."
+        >
+          <AuthProvider>
+            <PerformanceModeProvider>
+              <ThemeProvider>
+                <LanguageProvider>
+                  <AsyncOperationsProvider>
+                    <AudioNotificationProvider>
+                      <VisualCustomizerProvider>
                         <App />
-                      </ErrorBoundary>
-                      {isVercelHost && (
-                        <ErrorBoundary silent fallback={null} sectionName="analytics">
-                          <Analytics />
-                          <SpeedInsights />
-                        </ErrorBoundary>
-                      )}
-                    </VisualCustomizerProvider>
-                  </AudioNotificationProvider>
-                </AsyncOperationsProvider>
-              </LanguageProvider>
-            </ThemeProvider>
-          </PerformanceModeProvider>
-        </AuthProvider>
+                        {isVercelHost && (
+                          <ErrorBoundary silent fallback={null} sectionName="analytics">
+                            <Analytics />
+                            <SpeedInsights />
+                          </ErrorBoundary>
+                        )}
+                      </VisualCustomizerProvider>
+                    </AudioNotificationProvider>
+                  </AsyncOperationsProvider>
+                </LanguageProvider>
+              </ThemeProvider>
+            </PerformanceModeProvider>
+          </AuthProvider>
+        </ErrorBoundary>
       </React.StrictMode>
     )
   } catch (err: any) {
