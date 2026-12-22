@@ -8618,7 +8618,7 @@ app.post('/api/platforms/onboarding-video', async (req, res) => {
 // =============================================================================
 // Endpoint: Image Competitor Search (/api/image-competitor-search)
 // Uses Gemini Vision AI (gemini-helium via Interactions API) + real Amazon Egypt
-// SP-API Catalog Search (A2VIGQ35RCS4UG), Noon Egypt, and Jumia Egypt search.
+// SP-API Catalog Search (ARBP9OOSHTCHU), Noon Egypt, and Jumia Egypt search.
 // Strictly zero mock/demo/fallback products or prices.
 // =============================================================================
 const IMAGE_SEARCH_ALLOWED_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
@@ -8630,7 +8630,7 @@ const IMAGE_SEARCH_ALLOWED_HOSTS = new Set([
   'www.noon.com',
   'www.jumia.com.eg',
 ]);
-const AMAZON_EG_MARKETPLACE_ID_IMG = 'A2VIGQ35RCS4UG';
+const AMAZON_EG_MARKETPLACE_ID_IMG = (process.env.AMAZON_MARKETPLACE_ID || 'ARBP9OOSHTCHU').trim();
 const IMG_SEARCH_GEMINI_TIMEOUT_MS = 90_000;
 const IMG_SEARCH_AMAZON_CATALOG_TIMEOUT_MS = 25_000;
 const IMG_SEARCH_AMAZON_PRICING_TIMEOUT_MS = 15_000;
@@ -8754,28 +8754,66 @@ function buildImageCompetitorQueries(
   product: Record<string, any>,
   manualKeywords?: string[]
 ): string[] {
+  const candidates: string[] = [];
+  const pushClean = (val?: unknown) => {
+    const cleaned = String(val || '').replace(/\s+/g, ' ').trim().slice(0, 65);
+    if (cleaned.length >= 2) candidates.push(cleaned);
+  };
+
   if (manualKeywords && manualKeywords.length > 0) {
-    const cleaned = manualKeywords.map((k) => String(k || '').trim()).filter(Boolean);
-    const englishFirst = cleaned.find((k) => /^[a-z0-9\s.\-']+$/i.test(k));
-    const shortestPhrase = cleaned[0] || '';
-    const primary = shortestPhrase.length <= 45 ? shortestPhrase : shortestPhrase.split(/\s+/).slice(0, 5).join(' ');
-    return Array.from(new Set([primary, englishFirst || '', cleaned[1] || ''].filter((q) => q.length >= 2)));
+    for (const kw of manualKeywords) pushClean(kw);
   }
 
-  const parts = [
-    product.brand,
-    product.productNameEn || product.productNameAr,
-  ]
-    .map((p) => String(p || '').trim())
-    .filter(Boolean);
+  const brand = String(product.brand || '').trim();
+  const arName = String(product.productNameAr || '').trim();
+  const enName = String(product.productNameEn || '').trim();
+  const pType = String(product.type || '').trim();
+  const color = String(product.color || '').trim();
 
-  const queries: string[] = [];
-  if (parts.length > 0) queries.push(parts.join(' ').slice(0, 60).trim());
-  if (product.productNameAr) queries.push(String(product.productNameAr).trim().slice(0, 60));
-  if (Array.isArray(product.keywords) && product.keywords.length > 0) {
-    queries.push(String(product.keywords[0]).trim());
+  // Narrow-to-broad order: specific phrase -> medium Arabic/English -> broader type+color
+  if (brand && enName) pushClean(`${brand} ${enName}`);
+  pushClean(arName);
+  pushClean(enName);
+  if (Array.isArray(product.keywords)) {
+    for (const kw of product.keywords) pushClean(kw);
   }
-  return Array.from(new Set(queries.filter((q) => q.length >= 2)));
+  if (pType && color) pushClean(`${pType} ${color}`);
+  pushClean(pType);
+
+  // Deduplicate case-insensitively and ensure up to 5 progressive queries (narrow -> broad)
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const q of candidates) {
+    const k = q.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      unique.push(q);
+    }
+  }
+
+  // Add a broader 2-word Arabic fallback derived from arName if not already present
+  const arWords = arName.split(/\s+/).filter((w) => w.length >= 2);
+  if (arWords.length >= 3) {
+    const shortAr = arWords.slice(0, 2).join(' ');
+    if (!seen.has(shortAr.toLowerCase())) {
+      unique.push(shortAr);
+      seen.add(shortAr.toLowerCase());
+    }
+  }
+  // Add a broader 2-word English fallback derived from enName if not already present
+  const enWords = enName.split(/\s+/).filter((w) => w.length >= 2);
+  if (enWords.length >= 3) {
+    const shortEn = enWords.slice(-2).join(' ');
+    if (!seen.has(shortEn.toLowerCase())) {
+      unique.push(shortEn);
+      seen.add(shortEn.toLowerCase());
+    }
+  }
+
+  // Sort slightly from narrower (more words) to broader (fewer words) while preserving relevance
+  const head = unique.slice(0, 4);
+  const tail = unique.slice(4);
+  return [...head, ...tail].slice(0, 5);
 }
 
 function parseImageDataUrlPayload(dataUrl: string): { mimeType: string; base64: string; approxBytes: number } | null {
@@ -8975,41 +9013,71 @@ async function searchAmazonEgyptByKeywordsServer(
       refreshToken || undefined
     );
 
-    const catalogUrl = validateSafeOutboundUrl(
-      `https://sellingpartnerapi-eu.amazon.com/catalog/2022-04-01/items?marketplaceIds=${AMAZON_EG_MARKETPLACE_ID_IMG}&keywords=${encodeURIComponent(query)}&includedData=summaries,images,attributes,salesRanks&pageSize=15`
-    );
-    if (!catalogUrl) {
-      throw new Error('Invalid Amazon SP-API URL');
+    const queriesTried: string[] = [];
+    let rawItems: any[] = [];
+    let lastSpApiError = '';
+
+    for (const q of queries.slice(0, 4)) {
+      queriesTried.push(q);
+      const catalogUrl = validateSafeOutboundUrl(
+        `https://sellingpartnerapi-eu.amazon.com/catalog/2022-04-01/items?marketplaceIds=${AMAZON_EG_MARKETPLACE_ID_IMG}&keywords=${encodeURIComponent(q)}&includedData=summaries,images,attributes,salesRanks&pageSize=15`
+      );
+      if (!catalogUrl) continue;
+
+      const res = await fetchImgSearchWithTimeout(
+        catalogUrl.toString(),
+        {
+          method: 'GET',
+          headers: {
+            'x-amz-access-token': accessToken,
+            Accept: 'application/json',
+          },
+        },
+        IMG_SEARCH_AMAZON_CATALOG_TIMEOUT_MS,
+        `بحث Amazon SP-API Catalog (${q})`
+      );
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastSpApiError = `SP-API HTTP ${res.status} (Marketplace: ${AMAZON_EG_MARKETPLACE_ID_IMG}): ${errText.slice(0, 200)}`;
+        console.warn(`[image-competitor-search] amazon query="${q}" status=${res.status} err="${lastSpApiError}"`);
+        if (res.status === 401 || res.status === 403) {
+          return {
+            platform: 'amazon',
+            status: 'error',
+            message: IMAGE_SEARCH_PLATFORM_ERROR,
+            errorDetail: lastSpApiError,
+            queriesTried,
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          };
+        }
+        continue;
+      }
+
+      const data: any = await res.json();
+      const found: any[] = Array.isArray(data?.items) ? data.items : [];
+      console.log(`[image-competitor-search] amazon query="${q}" marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG} HTTP=200 count=${found.length}`);
+      if (found.length > 0) {
+        rawItems = found;
+        break;
+      }
     }
 
-    const res = await fetchImgSearchWithTimeout(
-      catalogUrl.toString(),
-      {
-        method: 'GET',
-        headers: {
-          'x-amz-access-token': accessToken,
-          Accept: 'application/json',
-        },
-      },
-      IMG_SEARCH_AMAZON_CATALOG_TIMEOUT_MS,
-      'بحث Amazon SP-API Catalog'
-    );
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
+    if (rawItems.length === 0 && lastSpApiError) {
       return {
         platform: 'amazon',
         status: 'error',
         message: IMAGE_SEARCH_PLATFORM_ERROR,
-        errorDetail: `SP-API HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        errorDetail: lastSpApiError,
+        queriesTried,
         items: [],
         lowestPrice: null,
         lowestSeller: null,
       };
     }
 
-    const data: any = await res.json();
-    const rawItems: any[] = Array.isArray(data?.items) ? data.items : [];
     const asins = rawItems.map((it) => String(it?.asin || '').trim()).filter(Boolean).slice(0, 10);
     const priceByAsin = new Map<string, { price: number; shipping: string | null; seller: string | null }>();
 
@@ -9091,6 +9159,7 @@ async function searchAmazonEgyptByKeywordsServer(
     return {
       platform: 'amazon',
       status: items.length > 0 ? 'ok' : 'empty',
+      queriesTried,
       items,
       lowestPrice: priced.length > 0 ? priced[0].price : null,
       lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
@@ -9101,6 +9170,7 @@ async function searchAmazonEgyptByKeywordsServer(
       status: 'error',
       message: IMAGE_SEARCH_PLATFORM_ERROR,
       errorDetail: err?.message || String(err),
+      queriesTried: queries.slice(0, 1),
       items: [],
       lowestPrice: null,
       lowestSeller: null,
@@ -9113,53 +9183,59 @@ async function searchNoonEgyptByKeywordsServer(
   product: Record<string, any>,
   keywords: string[]
 ) {
-  const query = queries[0] || '';
-  if (!query) {
-    return { platform: 'noon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
+  if (!queries || queries.length === 0) {
+    return { platform: 'noon', status: 'empty', queriesTried: [], items: [], lowestPrice: null, lowestSeller: null };
   }
-  try {
-    const safeUrl = validateSafeOutboundUrl(
-      `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(query)}&limit=15&page=1`
-    );
-    if (!safeUrl) throw new Error('Invalid Noon URL');
 
-    const res = await fetchImgSearchWithTimeout(
-      safeUrl.toString(),
-      {
-        method: 'GET',
-        headers: {
-          ...SCRAPE_BROWSER_HEADERS,
-          Accept: 'application/json, text/plain, */*',
-          'x-locale': 'ar-eg',
-          'x-country': 'eg',
-          Referer: 'https://www.noon.com/egypt-ar/',
-        },
-      },
-      IMG_SEARCH_NOON_TIMEOUT_MS,
-      'بحث Noon Egypt'
-    );
+  const queriesTried: string[] = [];
+  const seenSkus = new Set<string>();
+  const items: any[] = [];
+  let lastError = '';
 
-    if (!res.ok) {
-      return {
-        platform: 'noon',
-        status: 'error',
-        message: IMAGE_SEARCH_PLATFORM_ERROR,
-        errorDetail: `Noon HTTP ${res.status}`,
-        items: [],
-        lowestPrice: null,
-        lowestSeller: null,
-      };
-    }
+  // Clean headers: omitting Accept-Language avoids Noon tarpit/timeout on server fetches
+  const noonHeaders: Record<string, string> = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    Accept: 'application/json',
+    'x-locale': 'ar-eg',
+    'x-country': 'eg',
+    Referer: 'https://www.noon.com/egypt-ar/',
+  };
 
-    const data: any = await res.json();
-    const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
-    const items = hits
-      .slice(0, 15)
-      .map((hit) => {
+  for (const q of queries.slice(0, 4)) {
+    queriesTried.push(q);
+    try {
+      const safeUrl = validateSafeOutboundUrl(
+        `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(q)}&limit=15&page=1`
+      );
+      if (!safeUrl) continue;
+
+      const res = await fetchImgSearchWithTimeout(
+        safeUrl.toString(),
+        { method: 'GET', headers: noonHeaders },
+        IMG_SEARCH_NOON_TIMEOUT_MS,
+        `بحث Noon Egypt (${q})`
+      );
+
+      if (!res.ok) {
+        lastError = `Noon HTTP ${res.status}`;
+        console.warn(`[image-competitor-search] noon query="${q}" status=${res.status}`);
+        continue;
+      }
+
+      const data: any = await res.json();
+      const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
+      console.log(`[image-competitor-search] noon query="${q}" HTTP=200 hits=${hits.length} nbHits=${data?.nbHits ?? 0}`);
+
+      for (const hit of hits.slice(0, 15)) {
         const title = String(hit?.name || '').trim();
         const sku = String(hit?.sku || '').trim();
         const slug = String(hit?.url || '').trim();
-        if (!title || (!sku && !slug)) return null;
+        if (!title || (!sku && !slug)) continue;
+        const dedupeKey = sku || slug;
+        if (seenSkus.has(dedupeKey)) continue;
+        seenSkus.add(dedupeKey);
+
         const salePrice = parseNumericPriceEgp(hit?.sale_price);
         const origPrice = parseNumericPriceEgp(hit?.price);
         const currentPrice = salePrice > 0 ? salePrice : origPrice > 0 ? origPrice : null;
@@ -9171,9 +9247,9 @@ async function searchNoonEgyptByKeywordsServer(
           ? `https://www.noon.com/egypt-ar/${slug.replace(/^\/+/, '')}/${sku}/p/`
           : `https://www.noon.com/egypt-ar/search/?q=${encodeURIComponent(sku)}`;
 
-        return {
+        items.push({
           platform: 'noon',
-          external_id: sku || slug,
+          external_id: dedupeKey,
           title,
           seller_name: String(hit?.seller_name || hit?.brand || 'نون مصر').trim(),
           price: currentPrice,
@@ -9185,30 +9261,40 @@ async function searchNoonEgyptByKeywordsServer(
           match_score: computeCompetitorMatchScore(product, keywords, title, hit?.brand),
           product_url: sanitizeImageSearchHttpUrl(productUrl),
           image_url: sanitizeImageSearchHttpUrl(imageUrl) || null,
-        };
-      })
-      .filter(Boolean) as any[];
+        });
+      }
 
-    items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
-    const priced = items.filter((i) => typeof i.price === 'number' && i.price > 0);
-    return {
-      platform: 'noon',
-      status: items.length > 0 ? 'ok' : 'empty',
-      items,
-      lowestPrice: priced.length > 0 ? priced[0].price : null,
-      lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
-    };
-  } catch (err: any) {
+      if (items.length >= 8) break;
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      console.warn(`[image-competitor-search] noon query="${q}" error="${lastError}"`);
+    }
+  }
+
+  if (items.length === 0 && lastError) {
     return {
       platform: 'noon',
       status: 'error',
       message: IMAGE_SEARCH_PLATFORM_ERROR,
-      errorDetail: err?.message || String(err),
+      errorDetail: lastError,
+      queriesTried,
       items: [],
       lowestPrice: null,
       lowestSeller: null,
     };
   }
+
+  items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+  const topItems = items.slice(0, 15);
+  const priced = topItems.filter((i) => typeof i.price === 'number' && i.price > 0);
+  return {
+    platform: 'noon',
+    status: topItems.length > 0 ? 'ok' : 'empty',
+    queriesTried,
+    items: topItems,
+    lowestPrice: priced.length > 0 ? priced[0].price : null,
+    lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
+  };
 }
 
 async function searchJumiaEgyptByKeywordsServer(
@@ -9216,102 +9302,135 @@ async function searchJumiaEgyptByKeywordsServer(
   product: Record<string, any>,
   keywords: string[]
 ) {
-  const query = queries[0] || '';
-  if (!query) {
-    return { platform: 'jumia', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
+  if (!queries || queries.length === 0) {
+    return { platform: 'jumia', status: 'empty', queriesTried: [], items: [], lowestPrice: null, lowestSeller: null };
   }
-  try {
-    const safeUrl = validateSafeOutboundUrl(
-      `https://www.jumia.com.eg/catalog/?q=${encodeURIComponent(query)}`
-    );
-    if (!safeUrl) throw new Error('Invalid Jumia URL');
 
-    const res = await fetchImgSearchWithTimeout(
-      safeUrl.toString(),
-      {
-        method: 'GET',
-        headers: SCRAPE_BROWSER_HEADERS,
-      },
-      IMG_SEARCH_JUMIA_TIMEOUT_MS,
-      'بحث Jumia Egypt'
-    );
+  const queriesTried: string[] = [];
+  let lastError = '';
+  const items: any[] = [];
+  const seenIds = new Set<string>();
 
-    if (!res.ok) {
-      return {
-        platform: 'jumia',
-        status: 'error',
-        message: IMAGE_SEARCH_PLATFORM_ERROR,
-        errorDetail: `Jumia HTTP ${res.status}`,
-        items: [],
-        lowestPrice: null,
-        lowestSeller: null,
-      };
-    }
+  for (const q of queries.slice(0, 3)) {
+    queriesTried.push(q);
+    try {
+      const safeUrl = validateSafeOutboundUrl(
+        `https://www.jumia.com.eg/catalog/?q=${encodeURIComponent(q)}`
+      );
+      if (!safeUrl) continue;
 
-    const html = await res.text();
-    const $ = cheerio.load(html);
-    const items: any[] = [];
+      const res = await fetchImgSearchWithTimeout(
+        safeUrl.toString(),
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Accept: 'text/html',
+          },
+        },
+        IMG_SEARCH_JUMIA_TIMEOUT_MS,
+        `بحث Jumia Egypt (${q})`
+      );
 
-    $('article.prd').each((_, el) => {
-      if (items.length >= 15) return;
-      const card = $(el);
-      const linkEl = card.find('a.core').first();
-      const rawHref = String(linkEl.attr('href') || '').trim();
-      const title = card.find('h3.name').first().text().trim();
-      if (!title || !rawHref) return;
+      if (!res.ok) {
+        lastError =
+          res.status === 403
+            ? 'Jumia HTTP 403 (حماية ضد الطلبات الآلية تمنع الجلب من السيرفر حاليًا)'
+            : `Jumia HTTP ${res.status}`;
+        console.warn(`[image-competitor-search] jumia query="${q}" status=${res.status}`);
+        if (res.status === 403) {
+          return {
+            platform: 'jumia',
+            status: 'error',
+            message: IMAGE_SEARCH_PLATFORM_ERROR,
+            errorDetail: lastError,
+            queriesTried,
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          };
+        }
+        continue;
+      }
 
-      const fullUrl = rawHref.startsWith('http')
-        ? rawHref
-        : `https://www.jumia.com.eg${rawHref.startsWith('/') ? '' : '/'}${rawHref}`;
-      const priceVal = parseNumericPriceEgp(card.find('.prc').first().text());
-      const oldPriceVal = parseNumericPriceEgp(card.find('.old').first().text());
-      const imgRaw = card.find('img').first().attr('data-src') || card.find('img').first().attr('src') || '';
-      const brand = String(card.attr('data-brand') || linkEl.attr('data-brand') || '').trim();
-      const sku = String(linkEl.attr('data-id') || card.attr('data-id') || fullUrl.slice(-30));
-      const ratingText = card.find('.stars').first().text().trim();
-      const ratingVal = ratingText ? parseFloat(ratingText) : NaN;
-      const revText = card.find('.rev').first().text().trim();
-      const revMatch = /(\d+)/.exec(revText);
-      const reviewsCount = revMatch ? parseInt(revMatch[1], 10) : NaN;
-      const isExpress = card.find('.bdg._xpr').length > 0 || /جوميـا إكسبرس|Jumia Express/i.test(card.text());
+      const html = await res.text();
+      const $ = cheerio.load(html);
 
-      items.push({
-        platform: 'jumia',
-        external_id: sku,
-        title,
-        seller_name: brand || 'جوميا مصر',
-        price: priceVal > 0 ? priceVal : null,
-        original_price: oldPriceVal > priceVal && priceVal > 0 ? oldPriceVal : null,
-        currency: 'EGP',
-        shipping_info: isExpress ? 'جوميا إكسبرس' : null,
-        rating: Number.isFinite(ratingVal) && ratingVal > 0 && ratingVal <= 5 ? ratingVal : null,
-        reviews_count: Number.isFinite(reviewsCount) && reviewsCount >= 0 ? reviewsCount : null,
-        match_score: computeCompetitorMatchScore(product, keywords, title, brand),
-        product_url: sanitizeImageSearchHttpUrl(fullUrl),
-        image_url: sanitizeImageSearchHttpUrl(imgRaw) || null,
+      $('article.prd').each((_, el) => {
+        if (items.length >= 15) return;
+        const card = $(el);
+        const linkEl = card.find('a.core').first();
+        const rawHref = String(linkEl.attr('href') || '').trim();
+        const title = card.find('h3.name').first().text().trim();
+        if (!title || !rawHref) return;
+
+        const fullUrl = rawHref.startsWith('http')
+          ? rawHref
+          : `https://www.jumia.com.eg${rawHref.startsWith('/') ? '' : '/'}${rawHref}`;
+        const sku = String(linkEl.attr('data-id') || card.attr('data-id') || fullUrl.slice(-30));
+        if (seenIds.has(sku)) return;
+        seenIds.add(sku);
+
+        const priceVal = parseNumericPriceEgp(card.find('.prc').first().text());
+        const oldPriceVal = parseNumericPriceEgp(card.find('.old').first().text());
+        const imgRaw = card.find('img').first().attr('data-src') || card.find('img').first().attr('src') || '';
+        const brand = String(card.attr('data-brand') || linkEl.attr('data-brand') || '').trim();
+        const ratingText = card.find('.stars').first().text().trim();
+        const ratingVal = ratingText ? parseFloat(ratingText) : NaN;
+        const revText = card.find('.rev').first().text().trim();
+        const revMatch = /(\d+)/.exec(revText);
+        const reviewsCount = revMatch ? parseInt(revMatch[1], 10) : NaN;
+        const isExpress = card.find('.bdg._xpr').length > 0 || /جوميـا إكسبرس|Jumia Express/i.test(card.text());
+
+        items.push({
+          platform: 'jumia',
+          external_id: sku,
+          title,
+          seller_name: brand || 'جوميا مصر',
+          price: priceVal > 0 ? priceVal : null,
+          original_price: oldPriceVal > priceVal && priceVal > 0 ? oldPriceVal : null,
+          currency: 'EGP',
+          shipping_info: isExpress ? 'جوميا إكسبرس' : null,
+          rating: Number.isFinite(ratingVal) && ratingVal > 0 && ratingVal <= 5 ? ratingVal : null,
+          reviews_count: Number.isFinite(reviewsCount) && reviewsCount >= 0 ? reviewsCount : null,
+          match_score: computeCompetitorMatchScore(product, keywords, title, brand),
+          product_url: sanitizeImageSearchHttpUrl(fullUrl),
+          image_url: sanitizeImageSearchHttpUrl(imgRaw) || null,
+        });
       });
-    });
 
-    items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
-    const priced = items.filter((i) => typeof i.price === 'number' && i.price > 0);
-    return {
-      platform: 'jumia',
-      status: items.length > 0 ? 'ok' : 'empty',
-      items,
-      lowestPrice: priced.length > 0 ? priced[0].price : null,
-      lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
-    };
-  } catch (err: any) {
+      console.log(`[image-competitor-search] jumia query="${q}" HTTP=200 count=${items.length}`);
+      if (items.length > 0) break;
+    } catch (err: any) {
+      lastError = err?.message || String(err);
+      console.warn(`[image-competitor-search] jumia query="${q}" error="${lastError}"`);
+    }
+  }
+
+  if (items.length === 0 && lastError) {
     return {
       platform: 'jumia',
       status: 'error',
       message: IMAGE_SEARCH_PLATFORM_ERROR,
-      errorDetail: err?.message || String(err),
+      errorDetail: lastError,
+      queriesTried,
       items: [],
       lowestPrice: null,
       lowestSeller: null,
     };
   }
+
+  items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+  const priced = items.filter((i) => typeof i.price === 'number' && i.price > 0);
+  return {
+    platform: 'jumia',
+    status: items.length > 0 ? 'ok' : 'empty',
+    queriesTried,
+    items,
+    lowestPrice: priced.length > 0 ? priced[0].price : null,
+    lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
+  };
 }
 
 const IMAGE_SEARCH_CORS_HEADERS: Record<string, string> = {
