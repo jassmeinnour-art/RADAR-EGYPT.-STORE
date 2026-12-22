@@ -674,8 +674,23 @@ export function purgeDummyProducts(products: ProductData[]): ProductData[] {
   if (!Array.isArray(products)) return [];
   const filtered = products.filter(p => {
     if (!p || !p.id || !p.title) return false;
-    const lowerId = p.id.toLowerCase();
-    const lowerTitle = p.title.toLowerCase();
+    const lowerId = String(p.id).toLowerCase();
+    const lowerTitle = String(p.title).toLowerCase();
+    const lowerSku = String((p as any).sku || '').trim().toLowerCase();
+
+    // Purge fake/demo products (KHL-SKU*, DEMO*, TEST*, Granite/Air Fryer demo titles, etc.)
+    if (
+      lowerId.startsWith('sp-khl-') ||
+      lowerSku.startsWith('khl-sku') ||
+      lowerSku.startsWith('demo') ||
+      lowerSku.startsWith('test') ||
+      lowerTitle.includes('طقم أول جرايت تركي') ||
+      lowerTitle.includes('طقم أواني جرانيت تركي') ||
+      lowerTitle.includes('جرايت تركي') ||
+      lowerTitle.includes('قلاية هوائية ذكية سعة 5.5 لتر')
+    ) {
+      return false;
+    }
 
     // Purge legacy unverified audio products or generic Folding Table B0H4RJP1ZS
     if (
@@ -853,7 +868,7 @@ export function loadStoredLiveProducts(): ProductData[] {
         }
       }
     }
-    return purgeDummyProducts(AUTHENTIC_AMAZON_EG_ASIN_SPECS_ARRAY);
+    return [];
   } catch (e) {
     console.error('Failed to load stored live products:', e);
     return [];
@@ -1418,8 +1433,8 @@ export async function syncLiveProductsFromConnectedPlatforms(
     return syncLiveProductsFromAsinList(asinsToSync.join(', '));
   }
 
-  // Fallback to verified merchant catalog if storage was cleared
-  const baseCatalog = currentStored.length > 0 ? currentStored : AUTHENTIC_AMAZON_EG_ASIN_SPECS_ARRAY;
+  // Sync existing stored products only — never inject fallback mock/seed items
+  const baseCatalog = purgeDummyProducts(currentStored);
   if (baseCatalog.length > 0) {
     const updatedStored = baseCatalog.map(p => ({
       ...p,
@@ -1449,6 +1464,6 @@ export async function syncLiveProductsFromConnectedPlatforms(
     success: false,
     syncedCount: 0,
     products: [],
-    message: 'حساب المنصة متصل، ولكن لا توجد منتجات مسجلة في المتجر حتى الآن. يرجى إدخال أرقام ASIN لمنتجاتك أو رفع تقرير Active Listings من السيلر سنترال لإتمام المزامنة.'
+    message: 'لا توجد منتجات بعد - اسحب من أمازون'
   };
 }

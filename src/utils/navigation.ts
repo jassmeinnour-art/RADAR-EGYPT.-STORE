@@ -13,6 +13,7 @@ export type WorkspaceTab =
   | 'import_history'
   | 'merchants'
   | 'radar'
+  | 'image_competitors'
   | 'watchlist'
   | 'ai_studio'
   | 'shipping'
@@ -47,6 +48,7 @@ export const TAB_TO_PATH_MAP: Partial<Record<WorkspaceTab, string>> = {
   reports: '/reports',
   trending: '/trending',
   radar: '/competitors',
+  image_competitors: '/image-competitors',
   auto_pricing: '/auto-pricing',
   price_comparison: '/price-comparison',
   watchlist: '/watchlist',
@@ -79,6 +81,7 @@ export function resolvePathToTab(rawPath: string): WorkspaceTab {
   if (normalized === '/reports') return 'reports';
   if (normalized === '/trending') return 'trending';
   if (normalized === '/competitors') return 'radar';
+  if (normalized === '/image-competitors') return 'image_competitors';
   if (normalized === '/auto-pricing') return 'auto_pricing';
   if (normalized === '/price-comparison') return 'price_comparison';
   if (normalized === '/watchlist') return 'watchlist';

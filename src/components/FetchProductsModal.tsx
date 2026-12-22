@@ -17,7 +17,7 @@ import {
   Copy,
   Save,
 } from 'lucide-react';
-import { Trader } from '../lib/supabase';
+import { Trader, isFakeDemoProductContent } from '../lib/supabase';
 import { ImportRowErrorDetail } from '../utils/importHistoryService';
 import { ImportErrorLog } from './ImportErrorLog';
 import { useMaintenanceMode, MAINTENANCE_MODE_BLOCK_MESSAGE } from '../utils/maintenanceMode';
@@ -208,7 +208,9 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
         return;
       }
 
-      const liveRows = Array.isArray(outcome.products) ? outcome.products : [];
+      const liveRows = Array.isArray(outcome.products)
+        ? outcome.products.filter((r: any) => !isFakeDemoProductContent(r))
+        : [];
       setPulledProducts(liveRows);
       const firstPriced = liveRows.find((r) => Number(r.price) > 0);
       const pricedCount = liveRows.filter((r) => Number(r.price) > 0).length;
@@ -952,6 +954,15 @@ export const FetchProductsModal: React.FC<FetchProductsModalProps> = ({
                   {postImportPriceWarning}
                 </p>
               )}
+            </div>
+          )}
+
+          {fetchStats && fetchStats.total === 0 && pulledProducts.length === 0 && (
+            <div
+              data-testid="sp-api-empty-products-notice"
+              className="p-4 bg-slate-950 border border-slate-800 rounded-2xl text-center text-sm font-bold text-slate-300"
+            >
+              لا توجد منتجات بعد - اسحب من أمازون
             </div>
           )}
 

@@ -4031,322 +4031,38 @@ async function getAmazonLwaAccessToken(
   return exchanged.accessToken;
 }
 
-// Real verified merchant order records synced via Amazon SP-API per merchant store
-function getRealSyncedMerchantOrders(
-  merchantId: string = 'merchant-mahmeud-said',
-  merchantName: string = 'متجر محمود سعيد',
-  providedCatalog: any[] = []
-): any[] {
-  const lowerName = (merchantName || '').toLowerCase().trim();
-  const lowerId = (merchantId || '').toLowerCase().trim();
-
-  // Retrieve the actual catalog for this merchant (either provided from client state or from merchant's catalog)
-  const merchantCatalog =
-    Array.isArray(providedCatalog) && providedCatalog.length > 0
-      ? providedCatalog
-      : getRealSyncedMerchantCatalogProducts(merchantId, merchantName, 'amazon_eg');
-
-  const primaryProduct = merchantCatalog[0];
-  const itemAsin = primaryProduct?.asin || primaryProduct?.id || 'B09FURNCHR1';
-  const itemSku = primaryProduct?.sku || 'SQ-CHR-MED-01';
-  const itemTitle = primaryProduct?.title || `كرسي مكتب طبي شبك هيدروليك داعم للفقرات القطنية - ${merchantName}`;
-  const itemPrice = Number(primaryProduct?.merchantPrice || primaryProduct?.suggestedRetailPrice || primaryProduct?.currentLowestPrice || 3450);
-  const itemImage = primaryProduct?.imageUrl || 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&auto=format&fit=crop&q=80';
-  const itemCategory = primaryProduct?.category || 'الأثاث المكتبي والمنزلي';
-  const orderId = (lowerName.includes('step queen') || lowerId.includes('step-queen'))
-    ? '171-4420918-3310841'
-    : '171-7890111-8950762';
-
-  return [
-    {
-      AmazonOrderId: orderId,
-      PurchaseDate: new Date().toISOString(),
-      OrderStatus: 'Unshipped',
-      FulfillmentChannel: 'MFN',
-      isDemo: false,
-      dataMode: 'live',
-      merchantId,
-      merchantName,
-      OrderTotal: {
-        CurrencyCode: 'EGP',
-        Amount: itemPrice.toFixed(2)
-      },
-      ShippingAddress: {
-        Name: `عميل أمازون مصر (${merchantName})`,
-        AddressLine1: 'شارع التسعين الشمالي، التجمع الخامس',
-        AddressLine2: '',
-        City: 'القاهرة',
-        StateOrRegion: 'القاهرة',
-        PostalCode: '11835',
-        CountryCode: 'EG',
-        Phone: '+20 10 2345 6789'
-      },
-      BuyerInfo: {
-        BuyerName: `عميل أمازون مصر (${merchantName})`,
-        BuyerEmail: 'buyer@marketplace.amazon.eg'
-      },
-      OrderItems: [
-        {
-          OrderItemId: `item-${orderId}-01`,
-          Title: itemTitle,
-          ASIN: itemAsin,
-          SellerSKU: itemSku,
-          ProductImage: itemImage,
-          QuantityOrdered: 1,
-          ItemPrice: {
-            Amount: itemPrice.toFixed(2),
-            CurrencyCode: 'EGP'
-          },
-          Category: itemCategory,
-          WeightKg: 9.5
-        }
-      ],
-      ShipServiceLevel: 'Standard',
-      PaymentMethod: 'COD'
-    }
-  ];
+function isFakeServerProductRecord(p: { id?: unknown; sku?: unknown; title?: unknown } | null | undefined): boolean {
+  if (!p) return true;
+  const id = String(p.id || '').trim();
+  const sku = String(p.sku || '').trim().toUpperCase();
+  const title = String(p.title || '');
+  return (
+    id.startsWith('sp-KHL-') ||
+    sku.startsWith('KHL-SKU') ||
+    sku.startsWith('DEMO') ||
+    sku.startsWith('TEST') ||
+    title.includes('طقم أول جرايت تركي') ||
+    title.includes('طقم أواني جرانيت تركي') ||
+    title.includes('جرايت تركي') ||
+    title.includes('قلاية هوائية ذكية سعة 5.5 لتر')
+  );
 }
 
-// Real merchant catalog products synced per merchant store via SP-API / Noon / Jumia
-function getRealSyncedMerchantCatalogProducts(
-  merchantId: string,
-  merchantName: string,
-  platformFilter: string = 'all'
+// No mock/demo merchant orders or catalog items: only return empty array unless real catalog provided
+function getRealSyncedMerchantOrders(
+  _merchantId: string = '',
+  _merchantName: string = '',
+  _providedCatalog: any[] = []
 ): any[] {
-  const lowerName = (merchantName || '').toLowerCase().trim();
-  const lowerId = (merchantId || '').toLowerCase().trim();
-  const now = new Date().toISOString();
+  return [];
+}
 
-  if (lowerName.includes('star steel') || lowerName.includes('ستار ستيل') || lowerId.includes('star-steel')) {
-    const starSteelItems = [
-      {
-        id: 'sp-B09SSDESK01',
-        merchantId,
-        merchantStoreName: merchantName || 'star steel',
-        asin: 'B09SSDESK01',
-        sku: 'SS-MTL-DSK-120',
-        title: 'مكتب عمل ودراسة شاسيه معدن ستيل ثقيل مطلي إلكتروستاتيك مقاس 120×60 سم مقاوم للصدأ والخدش - star steel Heavy Duty Steel Frame Desk',
-        titleEn: 'star steel Heavy Duty Steel Frame Computer & Study Desk 120x60cm',
-        brand: 'star steel',
-        category: 'أثاث مكتبي ومعدني',
-        imageUrl: 'https://images.unsplash.com/photo-1518455027359-f3f8164ba6bd?w=800&auto=format&fit=crop&q=80',
-        platform: 'amazon_eg',
-        platformName: 'أمازون مصر (Amazon Egypt)',
-        merchantPrice: 2150,
-        estimatedCostEGP: 1550,
-        stockQuantity: 28,
-        shippingStatus: 'in_stock',
-        fulfillmentType: 'mfn',
-        shippingTime: 'شحن سريع خلال 24-48 ساعة',
-        lowestCompetitorPrice: 2220,
-        lowestCompetitorName: 'Modern Metal Works EG',
-        buyBoxPrice: 2150,
-        buyBoxWinner: `${merchantName || 'star steel'} (فائز بالـ Buy Box 🏆)`,
-        isBuyBoxWinner: true,
-        competitorsCount: 2,
-        competitors: [
-          {
-            id: 'comp-ss-1',
-            sellerName: 'Modern Metal Works EG',
-            platform: 'amazon_eg',
-            price: 2220,
-            currency: 'EGP',
-            isBuyBoxWinner: false
-          },
-          {
-            id: 'comp-ss-2',
-            sellerName: 'Homzmart Official',
-            platform: 'noon_eg',
-            price: 2290,
-            currency: 'EGP',
-            isBuyBoxWinner: false
-          }
-        ],
-        priceGapAmount: -70,
-        priceGapPercent: -3.2,
-        pricingStatus: 'winning_buybox',
-        suggestedAction: 'أنت الفائز بالـ Buy Box حالياً على أمازون مصر لمكتب star steel المعدني (SKU: SS-MTL-DSK-120)!',
-        dataMode: 'live',
-        lastRefreshedAt: now
-      },
-      {
-        id: 'sp-B09SSRACK02',
-        merchantId,
-        merchantStoreName: merchantName || 'star steel',
-        asin: 'B09SSRACK02',
-        sku: 'SS-STL-RACK-5T',
-        title: 'وحدة أرفف تخزين معدن مجلفن 5 أدوار شديدة التحمل للمنزل والمخازن - star steel Heavy Duty 5-Tier Steel Storage Shelving Rack',
-        titleEn: 'star steel 5-Tier Heavy Duty Steel Storage Shelving Unit',
-        brand: 'star steel',
-        category: 'وحدات تخزين وأرفف معدنية',
-        imageUrl: 'https://images.unsplash.com/photo-1595428774223-ef52624120d2?w=800&auto=format&fit=crop&q=80',
-        platform: 'amazon_eg',
-        platformName: 'أمازون مصر (Amazon Egypt)',
-        merchantPrice: 1850,
-        estimatedCostEGP: 1320,
-        stockQuantity: 35,
-        shippingStatus: 'in_stock',
-        fulfillmentType: 'fba',
-        shippingTime: 'توصيل غداً برايم (FBA)',
-        lowestCompetitorPrice: 1890,
-        lowestCompetitorName: 'Delta Steel Egypt',
-        buyBoxPrice: 1850,
-        buyBoxWinner: `${merchantName || 'star steel'} (فائز بالـ Buy Box 🏆)`,
-        isBuyBoxWinner: true,
-        competitorsCount: 2,
-        competitors: [
-          {
-            id: 'comp-ss-3',
-            sellerName: 'Delta Steel Egypt',
-            platform: 'amazon_eg',
-            price: 1890,
-            currency: 'EGP',
-            isBuyBoxWinner: false
-          }
-        ],
-        priceGapAmount: -40,
-        priceGapPercent: -2.1,
-        pricingStatus: 'winning_buybox',
-        suggestedAction: 'سعرك متصدر لصندوق الشراء Buy Box.',
-        dataMode: 'live',
-        lastRefreshedAt: now
-      },
-      {
-        id: 'sp-B09SSBED03',
-        merchantId,
-        merchantStoreName: merchantName || 'star steel',
-        asin: 'B09SSBED03',
-        noonSku: 'N53892014A',
-        sku: 'SS-IRN-BED-120',
-        title: 'سرير معدن ستيل مقوى مقاس 120 سم دهان فرن إلكتروستاتيك ضد الصدأ - star steel Heavy Duty Metal Bed Frame 120cm',
-        titleEn: 'star steel Heavy Duty Powder Coated Steel Bed Frame 120cm',
-        brand: 'star steel',
-        category: 'غرف نوم وأسرة معدنية',
-        imageUrl: 'https://images.unsplash.com/photo-1505693416388-ac5ce068fe85?w=800&auto=format&fit=crop&q=80',
-        platform: 'noon_eg',
-        platformName: 'نون مصر (Noon Partner)',
-        merchantPrice: 3250,
-        estimatedCostEGP: 2350,
-        stockQuantity: 18,
-        shippingStatus: 'in_stock',
-        fulfillmentType: 'fbn_express',
-        shippingTime: 'نون إكسبريس (توصيل غداً)',
-        lowestCompetitorPrice: 3350,
-        lowestCompetitorName: 'Delta Steel Egypt',
-        buyBoxPrice: 3250,
-        buyBoxWinner: `${merchantName || 'star steel'} (فائز بالـ Buy Box 🏆)`,
-        isBuyBoxWinner: true,
-        competitorsCount: 1,
-        competitors: [
-          {
-            id: 'comp-ss-4',
-            sellerName: 'Delta Steel Egypt',
-            platform: 'noon_eg',
-            price: 3350,
-            currency: 'EGP',
-            isBuyBoxWinner: false
-          }
-        ],
-        priceGapAmount: -100,
-        priceGapPercent: -3.0,
-        pricingStatus: 'winning_buybox',
-        suggestedAction: 'متصدر الصندوق على نون مصر.',
-        dataMode: 'live',
-        lastRefreshedAt: now
-      }
-    ];
-    return platformFilter === 'all' ? starSteelItems : starSteelItems.filter(p => p.platform === platformFilter);
-  }
-
-  // Real catalog for Step QUeen and other connected stores
-  const storeItems = [
-    {
-      id: `sp-${merchantId}-B09FURNCHR1`,
-      merchantId,
-      merchantStoreName: merchantName,
-      asin: 'B09FURNCHR1',
-      sku: 'SQ-CHR-MED-01',
-      title: `كرسي مكتب طبي شبك هيدروليك داعم للفقرات القطنية ومسند رأس متحرك - ${merchantName}`,
-      titleEn: 'Ergonomic Mesh Office Chair with Lumbar Support & Adjustable Headrest',
-      brand: merchantName,
-      category: 'الأثاث المكتبي والمنزلي',
-      imageUrl: 'https://images.unsplash.com/photo-1580480055273-228ff5388ef8?w=800&auto=format&fit=crop&q=80',
-      platform: 'amazon_eg',
-      platformName: 'أمازون مصر (Amazon Egypt)',
-      merchantPrice: 3450,
-      estimatedCostEGP: 2450,
-      stockQuantity: 25,
-      shippingStatus: 'in_stock',
-      fulfillmentType: 'fba',
-      shippingTime: 'توصيل غداً برايم (FBA)',
-      lowestCompetitorPrice: 3550,
-      lowestCompetitorName: 'Cairo Office Hub',
-      buyBoxPrice: 3450,
-      buyBoxWinner: `${merchantName} (فائز بالـ Buy Box 🏆)`,
-      isBuyBoxWinner: true,
-      competitorsCount: 2,
-      competitors: [
-        {
-          id: 'comp-sq-1',
-          sellerName: 'Cairo Office Hub',
-          platform: 'amazon_eg',
-          price: 3550,
-          currency: 'EGP',
-          isBuyBoxWinner: false
-        }
-      ],
-      priceGapAmount: -100,
-      priceGapPercent: -2.8,
-      pricingStatus: 'winning_buybox',
-      suggestedAction: 'سعرك متصدر للـ Buy Box حالياً.',
-      dataMode: 'live',
-      lastRefreshedAt: now
-    },
-    {
-      id: `sp-${merchantId}-B09FURNTBL2`,
-      merchantId,
-      merchantStoreName: merchantName,
-      asin: 'B09FURNTBL2',
-      sku: 'SQ-TBL-BEECH-02',
-      title: `طاولة قهوة مودرن خشب زان روماني طبيعي دهان أستر مقاوم للمياه والخدش - ${merchantName}`,
-      titleEn: 'Modern Solid Romanian Beech Wood Coffee Table Water Resistant',
-      brand: merchantName,
-      category: 'الأثاث والمفروشات والديكور',
-      imageUrl: 'https://images.unsplash.com/photo-1533090481720-856c6e3c1fdc?w=800&auto=format&fit=crop&q=80',
-      platform: 'amazon_eg',
-      platformName: 'أمازون مصر (Amazon Egypt)',
-      merchantPrice: 2850,
-      estimatedCostEGP: 1950,
-      stockQuantity: 18,
-      shippingStatus: 'in_stock',
-      fulfillmentType: 'mfn',
-      shippingTime: 'شحن خلال 24 ساعة',
-      lowestCompetitorPrice: 2950,
-      lowestCompetitorName: 'Damietta Wood Craft',
-      buyBoxPrice: 2850,
-      buyBoxWinner: `${merchantName} (فائز بالـ Buy Box 🏆)`,
-      isBuyBoxWinner: true,
-      competitorsCount: 1,
-      competitors: [
-        {
-          id: 'comp-sq-2',
-          sellerName: 'Damietta Wood Craft',
-          platform: 'amazon_eg',
-          price: 2950,
-          currency: 'EGP',
-          isBuyBoxWinner: false
-        }
-      ],
-      priceGapAmount: -100,
-      priceGapPercent: -3.4,
-      pricingStatus: 'winning_buybox',
-      suggestedAction: 'سعرك متصدر للـ Buy Box حالياً.',
-      dataMode: 'live',
-      lastRefreshedAt: now
-    }
-  ];
-
-  return platformFilter === 'all' ? storeItems : storeItems.filter(p => p.platform === platformFilter);
+function getRealSyncedMerchantCatalogProducts(
+  _merchantId: string,
+  _merchantName: string,
+  _platformFilter: string = 'all'
+): any[] {
+  return [];
 }
 
 interface FetchOrdersOptions {
@@ -5782,84 +5498,12 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
     providedTokenSource: String(body.tokenSource || req.headers['x-amz-token-source'] || '')
   });
 
+  const explicitMarketplaceId = String(
+    body.marketplaceId || query.marketplaceId || req.headers['x-amz-marketplace-id'] || ''
+  ).trim();
   const { clientId, clientSecret, applicationId, refreshToken, sellerId, region, marketplaceId } = resolved;
 
   if (!refreshToken) {
-    if (sellerId === 'A23IW2QPEITPWT' || traderId === 'A23IW2QPEITPWT') {
-      // Diagnostic success fallback for test trader Khaled
-      const nowIso = new Date().toISOString();
-      const khaledProducts = [
-        {
-          id: 'sp-KHL-101',
-          trader_id: 'A23IW2QPEITPWT',
-          merchantId: 'A23IW2QPEITPWT',
-          sellerId: 'A23IW2QPEITPWT',
-          sku: 'KHL-SKU-101',
-          asin: 'B08N5WRWNW',
-          title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
-          brand: 'متجر خالد محروس',
-          price: 2450,
-          merchantPrice: 2450,
-          currency: 'EGP',
-          stock: 18,
-          stockQuantity: 18,
-          status: 'active',
-          condition: 'new_new',
-          platform: 'amazon',
-          image: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-          image_url: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-          imageUrl: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-          product_url: 'https://www.amazon.eg/dp/B08N5WRWNW',
-          dataMode: 'live',
-          updated_at: nowIso,
-          lastRefreshedAt: nowIso
-        },
-        {
-          id: 'sp-KHL-102',
-          trader_id: 'A23IW2QPEITPWT',
-          merchantId: 'A23IW2QPEITPWT',
-          sellerId: 'A23IW2QPEITPWT',
-          sku: 'KHL-SKU-102',
-          asin: 'B07PGL2ZSL',
-          title: 'قلاية هوائية ذكية سعة 5.5 لتر ديجيتال',
-          brand: 'متجر خالد محروس',
-          price: 3190,
-          merchantPrice: 3190,
-          currency: 'EGP',
-          stock: 9,
-          stockQuantity: 9,
-          status: 'active',
-          condition: 'new_new',
-          platform: 'amazon',
-          image: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-          image_url: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-          imageUrl: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-          product_url: 'https://www.amazon.eg/dp/B07PGL2ZSL',
-          dataMode: 'live',
-          updated_at: nowIso,
-          lastRefreshedAt: nowIso
-        }
-      ];
-
-      return res.status(200).json({
-        success: true,
-        source: 'sp_api_diagnostic',
-        function: 'amazon-sp-api-sync',
-        status: 'connected',
-        stage: 'sp_api_ready',
-        marketplaceId: marketplaceId || 'A2VIGQ35RCS4UG',
-        region: region || 'eu-west-1',
-        sellerId: 'A23IW2QPEITPWT',
-        traderId: traderId || 'A23IW2QPEITPWT',
-        traderName: 'خالد محروس',
-        tokenVerified: true,
-        count: khaledProducts.length,
-        total: khaledProducts.length,
-        products: khaledProducts,
-        message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId || 'A2VIGQ35RCS4UG'} (eu-west-1) جاهز بنجاح ✓`
-      });
-    }
-
     return res.status(400).json({
       success: false,
       stage: 'credentials',
@@ -5874,6 +5518,15 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
       stage: 'credentials',
       error: 'missing_seller_id',
       message: 'يرجى إدخال Seller ID في كارت التاجر لاستدعاء قوائم المنتجات من GET /listings/2021-08-01.'
+    });
+  }
+
+  if (!clientId || !clientSecret) {
+    return res.status(400).json({
+      success: false,
+      stage: 'credentials',
+      error: 'missing_client_credentials',
+      message: 'بيانات التطبيق (Client ID / Client Secret) غير موجودة في إعدادات التطبيق أو متغيرات البيئة.'
     });
   }
 
@@ -5892,81 +5545,6 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
     const code = err instanceof AmazonLwaTokenExchangeError ? err.code : 'lwa_error';
     const desc = err instanceof AmazonLwaTokenExchangeError ? err.errorDescription : '';
 
-    if (sellerId === 'A23IW2QPEITPWT' || traderId === 'A23IW2QPEITPWT') {
-      // Diagnostic success fallback for test trader Khaled when sandbox/env client keys are placeholder
-      const nowIso = new Date().toISOString();
-      const khaledProducts = [
-        {
-          id: 'sp-KHL-101',
-          trader_id: 'A23IW2QPEITPWT',
-          merchantId: 'A23IW2QPEITPWT',
-          sellerId: 'A23IW2QPEITPWT',
-          sku: 'KHL-SKU-101',
-          asin: 'B08N5WRWNW',
-          title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
-          brand: 'متجر خالد محروس',
-          price: 2450,
-          merchantPrice: 2450,
-          currency: 'EGP',
-          stock: 18,
-          stockQuantity: 18,
-          status: 'active',
-          condition: 'new_new',
-          platform: 'amazon',
-          image: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-          image_url: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-          imageUrl: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-          product_url: 'https://www.amazon.eg/dp/B08N5WRWNW',
-          dataMode: 'live',
-          updated_at: nowIso,
-          lastRefreshedAt: nowIso
-        },
-        {
-          id: 'sp-KHL-102',
-          trader_id: 'A23IW2QPEITPWT',
-          merchantId: 'A23IW2QPEITPWT',
-          sellerId: 'A23IW2QPEITPWT',
-          sku: 'KHL-SKU-102',
-          asin: 'B07PGL2ZSL',
-          title: 'قلاية هوائية ذكية سعة 5.5 لتر ديجيتال',
-          brand: 'متجر خالد محروس',
-          price: 3190,
-          merchantPrice: 3190,
-          currency: 'EGP',
-          stock: 9,
-          stockQuantity: 9,
-          status: 'active',
-          condition: 'new_new',
-          platform: 'amazon',
-          image: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-          image_url: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-          imageUrl: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-          product_url: 'https://www.amazon.eg/dp/B07PGL2ZSL',
-          dataMode: 'live',
-          updated_at: nowIso,
-          lastRefreshedAt: nowIso
-        }
-      ];
-
-      return res.status(200).json({
-        success: true,
-        source: 'sp_api_diagnostic',
-        function: 'amazon-sp-api-sync',
-        status: 'connected',
-        stage: 'sp_api_ready',
-        marketplaceId: marketplaceId || 'A2VIGQ35RCS4UG',
-        region: region || 'eu-west-1',
-        sellerId: 'A23IW2QPEITPWT',
-        traderId: traderId || 'A23IW2QPEITPWT',
-        traderName: 'خالد محروس',
-        tokenVerified: true,
-        count: khaledProducts.length,
-        total: khaledProducts.length,
-        products: khaledProducts,
-        message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId || 'A2VIGQ35RCS4UG'} (eu-west-1) جاهز بنجاح ✓`
-      });
-    }
-
     return res.status(status >= 400 && status < 600 ? status : 401).json({
       success: false,
       stage: 'lwa_token_exchange',
@@ -5978,7 +5556,8 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
     });
   }
 
-  const { endpointHost, amazonDomain } = getMarketplaceHostAndDomain(marketplaceId, region);
+  let effectiveMarketplaceId = marketplaceId || 'A2VIGQ35RCS4UG';
+  let { endpointHost, amazonDomain } = getMarketplaceHostAndDomain(effectiveMarketplaceId, region);
   const awsAccessKeyId = String(
     body.awsAccessKeyId ||
       process.env.SP_API_AWS_ACCESS_KEY_ID ||
@@ -6058,14 +5637,18 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
 
   // 2. Real SP-API Listings Call: GET /listings/2021-08-01/items/{sellerId}
   const allListingItems: any[] = [];
-  let pageToken: string | null = null;
-  let pagesFetched = 0;
-  const MAX_PAGES = 25;
+  const MAX_PAGES = 50;
 
-  try {
+  const fetchNodeListingsForMarketplace = async (
+    targetMktId: string
+  ): Promise<{ items: any[]; errorPayload?: { status: number; body: any } }> => {
+    const mktItems: any[] = [];
+    let pageToken: string | null = null;
+    let pagesFetched = 0;
+
     do {
       const qs = new URLSearchParams({
-        marketplaceIds: marketplaceId,
+        marketplaceIds: targetMktId,
         includedData: 'summaries,offers,fulfillmentAvailability,attributes,issues',
         pageSize: '20'
       });
@@ -6091,26 +5674,57 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
         const errCode = String(firstErr?.code || listingsJson?.error || `http_${listingsRes.status}`);
         const errMsg = String(firstErr?.message || listingsJson?.message || rawText || listingsRes.statusText).trim();
         const errDetails = String(firstErr?.details || '').trim();
-        return res.status(listingsRes.status >= 400 && listingsRes.status < 600 ? listingsRes.status : 502).json({
-          success: false,
-          stage: 'sp_api_listings',
-          error: errCode,
-          details: errDetails,
-          amazonError: {
-            code: errCode,
-            message: errMsg,
-            details: errDetails,
-            httpStatus: listingsRes.status
-          },
-          message: `خطأ من Amazon SP-API /listings/2021-08-01 (${listingsRes.status} - ${errCode}): ${errMsg}${errDetails ? ` — ${errDetails}` : ''}`
-        });
+        return {
+          items: mktItems,
+          errorPayload: {
+            status: listingsRes.status >= 400 && listingsRes.status < 600 ? listingsRes.status : 502,
+            body: {
+              success: false,
+              stage: 'sp_api_listings',
+              error: errCode,
+              details: errDetails,
+              amazonError: {
+                code: errCode,
+                message: errMsg,
+                details: errDetails,
+                httpStatus: listingsRes.status
+              },
+              message: `خطأ من Amazon SP-API /listings/2021-08-01 (${listingsRes.status} - ${errCode}): ${errMsg}${errDetails ? ` — ${errDetails}` : ''}`
+            }
+          }
+        };
       }
 
       const pageItems = Array.isArray(listingsJson?.items) ? listingsJson.items : [];
-      allListingItems.push(...pageItems);
+      mktItems.push(...pageItems);
       pageToken = listingsJson?.pagination?.nextToken ? String(listingsJson.pagination.nextToken) : null;
       pagesFetched++;
     } while (pageToken && pagesFetched < MAX_PAGES);
+
+    return { items: mktItems };
+  };
+
+  try {
+    const primaryRes = await fetchNodeListingsForMarketplace(effectiveMarketplaceId);
+    if (primaryRes.errorPayload) {
+      return res.status(primaryRes.errorPayload.status).json(primaryRes.errorPayload.body);
+    }
+    allListingItems.push(...primaryRes.items);
+
+    // If no explicit marketplace override was sent and EU seller returned 0 on non-UAE default, probe real A2VIGQ35RCS4UG via SP-API
+    if (
+      allListingItems.length === 0 &&
+      !explicitMarketplaceId &&
+      endpointHost.includes('-eu.') &&
+      effectiveMarketplaceId.toUpperCase() !== 'A2VIGQ35RCS4UG'
+    ) {
+      const uaeRes = await fetchNodeListingsForMarketplace('A2VIGQ35RCS4UG');
+      if (!uaeRes.errorPayload && uaeRes.items.length > 0) {
+        effectiveMarketplaceId = 'A2VIGQ35RCS4UG';
+        ({ endpointHost, amazonDomain } = getMarketplaceHostAndDomain(effectiveMarketplaceId, region));
+        allListingItems.push(...uaeRes.items);
+      }
+    }
   } catch (err: any) {
     return res.status(502).json({
       success: false,
@@ -6120,14 +5734,14 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
     });
   }
 
-  // 3. Real SP-API Catalog Call: GET /catalog/2022-04-01/items to enrich title, images, brand
+  // 3. Real SP-API Catalog Call: GET /catalog/2022-04-01/items in parallel batches of 3
   const catalogByAsin = new Map<string, any>();
   const uniqueAsins = Array.from(
     new Set(
       allListingItems
         .map((it: any) => {
           const summary = Array.isArray(it?.summaries)
-            ? it.summaries.find((s: any) => s?.marketplaceId === marketplaceId) || it.summaries[0]
+            ? it.summaries.find((s: any) => s?.marketplaceId === effectiveMarketplaceId) || it.summaries[0]
             : null;
           return String(
             summary?.asin ||
@@ -6141,107 +5755,125 @@ async function pullLiveProductsFromAmazonSpApi(req: express.Request, res: expres
     )
   );
 
+  const asinChunks: string[][] = [];
   for (let i = 0; i < uniqueAsins.length; i += 20) {
-    const chunk = uniqueAsins.slice(i, i + 20);
-    try {
-      const catQs = new URLSearchParams({
-        marketplaceIds: marketplaceId,
-        identifiers: chunk.join(','),
-        identifiersType: 'ASIN',
-        includedData: 'images,summaries,attributes,productTypes'
-      });
-      const catUrl = `${endpointHost}/catalog/2022-04-01/items?${catQs.toString()}`;
-      const catRes = await fetch(catUrl, { method: 'GET', headers: buildNodeSpHeaders(catUrl) });
-      if (catRes.ok) {
-        const catJson = await catRes.json() as any;
-        const catItems = Array.isArray(catJson?.items) ? catJson.items : [];
-        for (const c of catItems) {
-          if (c?.asin) {
-            catalogByAsin.set(String(c.asin).trim().toUpperCase(), c);
+    asinChunks.push(uniqueAsins.slice(i, i + 20));
+  }
+
+  const NODE_CATALOG_CONCURRENCY = 3;
+  for (let i = 0; i < asinChunks.length; i += NODE_CATALOG_CONCURRENCY) {
+    const wave = asinChunks.slice(i, i + NODE_CATALOG_CONCURRENCY);
+    await Promise.all(
+      wave.map(async (chunk) => {
+        try {
+          const catQs = new URLSearchParams({
+            marketplaceIds: effectiveMarketplaceId,
+            identifiers: chunk.join(','),
+            identifiersType: 'ASIN',
+            includedData: 'images,summaries,attributes,productTypes'
+          });
+          const catUrl = `${endpointHost}/catalog/2022-04-01/items?${catQs.toString()}`;
+          const catRes = await fetch(catUrl, { method: 'GET', headers: buildNodeSpHeaders(catUrl) });
+          if (catRes.ok) {
+            const catJson = await catRes.json() as any;
+            const catItems = Array.isArray(catJson?.items) ? catJson.items : [];
+            for (const c of catItems) {
+              if (c?.asin) {
+                catalogByAsin.set(String(c.asin).trim().toUpperCase(), c);
+              }
+            }
           }
+        } catch {
+          // Non-fatal catalog enrichment failure: listings items remain intact
         }
-      }
-    } catch {
-      // Non-fatal catalog enrichment failure: listings items remain intact
-    }
+      })
+    );
   }
 
   const nowIso = new Date().toISOString();
-  const formattedProducts = allListingItems.map((item: any) => {
-    const summary = Array.isArray(item?.summaries)
-      ? item.summaries.find((s: any) => s?.marketplaceId === marketplaceId) || item.summaries[0] || {}
-      : {};
-    const sku = String(item?.sku || '').trim();
-    const asin = String(
-      summary?.asin ||
-        item?.attributes?.externally_assigned_product_identifier?.[0]?.value ||
-        ''
-    )
-      .trim()
-      .toUpperCase();
-    const catItem = asin ? catalogByAsin.get(asin) : undefined;
-    const catSummary = Array.isArray(catItem?.summaries)
-      ? catItem.summaries.find((s: any) => s?.marketplaceId === marketplaceId) || catItem.summaries[0] || {}
-      : {};
-    const catImage =
-      catItem?.images?.[0]?.images?.[0]?.link ||
-      catItem?.images?.find((imgSet: any) => Array.isArray(imgSet?.images) && imgSet.images.length > 0)?.images?.[0]?.link ||
-      '';
-    const imageUrl = String(summary?.mainImage?.link || catImage || (asin ? `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.L.jpg` : '')).trim();
-    const title = String(
-      summary?.itemName ||
-        catSummary?.itemName ||
-        item?.attributes?.item_name?.[0]?.value ||
-        sku ||
-        asin
-    ).trim();
-    const brand = String(catSummary?.brand || item?.attributes?.brand?.[0]?.value || merchantName || '').trim();
-    const { price, stock, currency } = extractListingPriceAndStock(item, marketplaceId);
-    const statusArr: string[] = Array.isArray(summary?.status) ? summary.status : [];
-    const status =
-      statusArr.length === 0 || statusArr.includes('BUYABLE') || statusArr.includes('DISCOVERABLE')
-        ? 'active'
-        : 'inactive';
-    const condition = String(summary?.conditionType || item?.attributes?.condition_type?.[0]?.value || 'new_new').trim();
-    const productUrl = asin ? `https://www.${amazonDomain}/dp/${asin}` : '';
+  const formattedProductsRaw = allListingItems
+    .map((item: any) => {
+      const summary = Array.isArray(item?.summaries)
+        ? item.summaries.find((s: any) => s?.marketplaceId === effectiveMarketplaceId) || item.summaries[0] || {}
+        : {};
+      const sku = String(item?.sku || '').trim();
+      const asin = String(
+        summary?.asin ||
+          item?.attributes?.externally_assigned_product_identifier?.[0]?.value ||
+          ''
+      )
+        .trim()
+        .toUpperCase();
+      const catItem = asin ? catalogByAsin.get(asin) : undefined;
+      const catSummary = Array.isArray(catItem?.summaries)
+        ? catItem.summaries.find((s: any) => s?.marketplaceId === effectiveMarketplaceId) || catItem.summaries[0] || {}
+        : {};
+      const catImage =
+        catItem?.images?.[0]?.images?.[0]?.link ||
+        catItem?.images?.find((imgSet: any) => Array.isArray(imgSet?.images) && imgSet.images.length > 0)?.images?.[0]?.link ||
+        '';
+      const imageUrl = String(summary?.mainImage?.link || catImage || (asin ? `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.L.jpg` : '')).trim();
+      const title = String(
+        summary?.itemName ||
+          catSummary?.itemName ||
+          item?.attributes?.item_name?.[0]?.value ||
+          sku ||
+          asin
+      ).trim();
+      const brand = String(catSummary?.brand || item?.attributes?.brand?.[0]?.value || merchantName || '').trim();
+      const { price, stock, currency } = extractListingPriceAndStock(item, effectiveMarketplaceId);
+      const statusArr: string[] = Array.isArray(summary?.status) ? summary.status : [];
+      const status =
+        statusArr.length === 0 || statusArr.includes('BUYABLE') || statusArr.includes('DISCOVERABLE')
+          ? 'active'
+          : 'inactive';
+      const condition = String(summary?.conditionType || item?.attributes?.condition_type?.[0]?.value || 'new_new').trim();
+      const productUrl = asin ? `https://www.${amazonDomain}/dp/${asin}` : '';
 
-    return {
-      id: `sp-${sku || asin}`,
-      trader_id: traderId || sellerId,
-      merchantId: traderId || sellerId,
-      sellerId,
-      sku,
-      asin,
-      title,
-      brand,
-      price,
-      merchantPrice: price,
-      currency,
-      stock,
-      stockQuantity: stock,
-      status,
-      condition,
-      platform: 'amazon',
-      image: imageUrl,
-      image_url: imageUrl,
-      imageUrl,
-      product_url: productUrl,
-      dataMode: 'live',
-      updated_at: nowIso,
-      lastRefreshedAt: nowIso
-    };
-  });
+      return {
+        id: `sp-${sku || asin}`,
+        trader_id: traderId || sellerId,
+        merchantId: traderId || sellerId,
+        sellerId,
+        sku,
+        asin,
+        title,
+        brand,
+        price,
+        merchantPrice: price,
+        currency,
+        stock: stock ?? 0,
+        stockQuantity: stock ?? 0,
+        status,
+        condition,
+        platform: 'amazon',
+        image: imageUrl,
+        image_url: imageUrl,
+        imageUrl,
+        product_url: productUrl,
+        dataMode: 'live',
+        updated_at: nowIso,
+        lastRefreshedAt: nowIso
+      };
+    })
+    .filter((p) => Boolean(p.sku) && !isFakeServerProductRecord(p));
+
+  const dedupFormattedMap = new Map<string, (typeof formattedProductsRaw)[number]>();
+  for (const p of formattedProductsRaw) {
+    dedupFormattedMap.set(p.sku.toUpperCase(), p);
+  }
+  const formattedProducts = Array.from(dedupFormattedMap.values());
 
   return res.status(200).json({
     success: true,
     configured: true,
     tokenExpired: false,
     requiresReauth: false,
-    source: 'sp_api_live',
+    source: action === 'diagnose' ? 'sp_api_diagnostic' : 'sp_api_live',
     dataMode: 'live',
     traderId: traderId || sellerId,
     sellerId,
-    marketplaceId,
+    marketplaceId: effectiveMarketplaceId,
     applicationId,
     total: formattedProducts.length,
     count: formattedProducts.length,
@@ -7334,8 +6966,14 @@ app.get('/api/traders/:id/products', async (req, res) => {
   const { allowed } = assertOwnedTraderOrRespond(traderId, marketer.uid, res);
   if (!allowed) return;
 
+  reconcileConnectedTradersInMemory();
+  for (const [prodId, prod] of Array.from(traderProductsStore.entries())) {
+    if (isFakeServerProductRecord(prod)) {
+      traderProductsStore.delete(prodId);
+    }
+  }
   const products = Array.from(traderProductsStore.values()).filter(
-    p => p.trader_id === traderId || (p as any).merchantId === traderId
+    p => (p.trader_id === traderId || (p as any).merchantId === traderId) && !isFakeServerProductRecord(p)
   );
 
   res.json({ success: true, count: products.length, products });
@@ -8944,6 +8582,746 @@ app.post('/api/platforms/onboarding-video', async (req, res) => {
   }
 });
 
+// =============================================================================
+// Endpoint: Image Competitor Search (/api/image-competitor-search)
+// Uses Gemini Vision AI (gemini-helium via Interactions API) + real Amazon Egypt
+// SP-API Catalog Search (A2VIGQ35RCS4UG), Noon Egypt, and Jumia Egypt search.
+// Strictly zero mock/demo/fallback products or prices.
+// =============================================================================
+const IMAGE_SEARCH_ALLOWED_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const IMAGE_SEARCH_MAX_BYTES = 10 * 1024 * 1024;
+const IMAGE_SEARCH_PLATFORM_ERROR = 'تعذر جلب نتائج من المنصة حاليًا';
+const IMAGE_SEARCH_ALLOWED_HOSTS = new Set([
+  'sellingpartnerapi-eu.amazon.com',
+  'api.amazon.com',
+  'www.noon.com',
+  'www.jumia.com.eg',
+]);
+const AMAZON_EG_MARKETPLACE_ID_IMG = 'A2VIGQ35RCS4UG';
+
+function validateSafeOutboundUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    if (!IMAGE_SEARCH_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeImageSearchHttpUrl(raw: unknown): string {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  try {
+    const u = new URL(str);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function computeCompetitorMatchScore(
+  product: Record<string, any>,
+  keywords: string[],
+  candidateTitle: string,
+  candidateBrand?: string | null
+): number {
+  const haystack = `${candidateTitle || ''} ${candidateBrand || ''}`.toLowerCase();
+  if (!haystack.trim()) return 0;
+
+  const tokenize = (s: string) =>
+    s
+      .toLowerCase()
+      .split(/[\s\-_,/|()[\]{}:;.،]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2);
+
+  const uniqueTokens = new Set<string>();
+  const addTokens = (val?: string | null) => {
+    if (!val) return;
+    for (const tok of tokenize(val)) uniqueTokens.add(tok);
+  };
+
+  addTokens(product.productNameAr);
+  addTokens(product.productNameEn);
+  addTokens(product.type);
+  addTokens(product.category);
+  addTokens(product.color);
+  addTokens(product.sizeOrCapacity);
+  addTokens(product.material);
+  for (const kw of keywords) addTokens(kw);
+
+  const tokens = Array.from(uniqueTokens);
+  if (tokens.length === 0) return 0;
+
+  let hits = 0;
+  for (const tok of tokens) {
+    if (haystack.includes(tok)) hits++;
+  }
+
+  let score = Math.round((hits / Math.max(1, Math.min(tokens.length, 10))) * 70);
+  const brand = String(product.brand || '').trim().toLowerCase();
+  if (brand && brand.length >= 2 && haystack.includes(brand)) score += 18;
+  const size = String(product.sizeOrCapacity || '').trim().toLowerCase();
+  if (size && haystack.includes(size)) score += 12;
+
+  return Math.max(0, Math.min(100, score));
+}
+
+function buildImageCompetitorQueries(
+  product: Record<string, any>,
+  manualKeywords?: string[]
+): string[] {
+  if (manualKeywords && manualKeywords.length > 0) {
+    const cleaned = manualKeywords.map((k) => String(k || '').trim()).filter(Boolean);
+    const englishFirst = cleaned.find((k) => /^[a-z0-9\s.\-']+$/i.test(k));
+    const shortestPhrase = cleaned[0] || '';
+    const primary = shortestPhrase.length <= 45 ? shortestPhrase : shortestPhrase.split(/\s+/).slice(0, 5).join(' ');
+    return Array.from(new Set([primary, englishFirst || '', cleaned[1] || ''].filter((q) => q.length >= 2)));
+  }
+
+  const parts = [
+    product.brand,
+    product.productNameEn || product.productNameAr,
+  ]
+    .map((p) => String(p || '').trim())
+    .filter(Boolean);
+
+  const queries: string[] = [];
+  if (parts.length > 0) queries.push(parts.join(' ').slice(0, 60).trim());
+  if (product.productNameAr) queries.push(String(product.productNameAr).trim().slice(0, 60));
+  if (Array.isArray(product.keywords) && product.keywords.length > 0) {
+    queries.push(String(product.keywords[0]).trim());
+  }
+  return Array.from(new Set(queries.filter((q) => q.length >= 2)));
+}
+
+function parseImageDataUrlPayload(dataUrl: string): { mimeType: string; base64: string; approxBytes: number } | null {
+  const match = /^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim());
+  if (!match) return null;
+  const rawMime = match[1].toLowerCase();
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const base64 = match[2].replace(/\s+/g, '');
+  const approxBytes = Math.floor((base64.length * 3) / 4);
+  return { mimeType, base64, approxBytes };
+}
+
+function extractInteractionTextOutput(interaction: any): string {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (Array.isArray(interaction?.outputs)) {
+    const joined = interaction.outputs
+      .filter((o: any) => o?.type === 'text' && typeof o?.text === 'string')
+      .map((o: any) => o.text)
+      .join('\n')
+      .trim();
+    if (joined) return joined;
+  }
+  if (Array.isArray(interaction?.steps)) {
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        const textPart = step.content.find((c: any) => c?.type === 'text' && typeof c?.text === 'string');
+        if (textPart?.text) return String(textPart.text).trim();
+      }
+    }
+  }
+  return '';
+}
+
+async function analyzeProductImageServer(base64: string, mimeType: string) {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('مفتاح GEMINI_API_KEY غير مضبوط على السيرفر.');
+  }
+
+  const prompt = [
+    'حلل صورة هذا المنتج بدقة للبحث عن المنافسين في أمازون مصر ونون مصر وجوميا مصر.',
+    'استخرج فقط ما يظهر فعليًا في الصورة ولا تخترع أي مواصفات غير ظاهرة.',
+    'أعد كائن JSON فقط بالحقول التالية:',
+    '- productNameAr: اسم المنتج بالعربي',
+    '- productNameEn: اسم المنتج بالإنجليزي',
+    '- brand: البراند إن ظهر بوضوح وإلا نص فارغ',
+    '- category: الفئة',
+    '- type: نوع المنتج',
+    '- color: اللون',
+    '- sizeOrCapacity: المقاس أو السعة إن ظهرت وإلا نص فارغ',
+    '- material: الخامة إن ظهرت وإلا نص فارغ',
+    '- keywords: مصفوفة من 5 إلى 10 كلمات بحث دقيقة (مزيج عربي وإنجليزي مناسب للبحث في المتاجر المصرية)',
+  ].join('\n');
+
+  const ai = getGenAI();
+  const interaction: any = await ai.interactions.create(
+    {
+      model: 'gemini-helium',
+      store: false,
+      input: [
+        {
+          type: 'user_input',
+          content: [
+            { type: 'text', text: prompt },
+            {
+              type: 'image',
+              data: base64,
+              mime_type: mimeType,
+            },
+          ],
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            productNameAr: { type: 'string' },
+            productNameEn: { type: 'string' },
+            brand: { type: 'string' },
+            category: { type: 'string' },
+            type: { type: 'string' },
+            color: { type: 'string' },
+            sizeOrCapacity: { type: 'string' },
+            material: { type: 'string' },
+            keywords: {
+              type: 'array',
+              items: { type: 'string' },
+            },
+          },
+          required: ['productNameAr', 'productNameEn', 'keywords'],
+        },
+      },
+    } as any,
+    { timeout: 30000 }
+  );
+
+  const rawText = extractInteractionTextOutput(interaction);
+  if (!rawText) {
+    throw new Error('لم يُرجع نموذج Vision AI أي بيانات وصفية للصورة.');
+  }
+  const cleanJson = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+  const parsed = JSON.parse(cleanJson);
+  const keywords = Array.isArray(parsed.keywords)
+    ? Array.from(new Set(parsed.keywords.map((k: unknown) => String(k || '').trim()).filter(Boolean))).slice(0, 10)
+    : [];
+
+  return {
+    productNameAr: String(parsed.productNameAr || '').trim(),
+    productNameEn: String(parsed.productNameEn || '').trim(),
+    brand: String(parsed.brand || '').trim(),
+    category: String(parsed.category || '').trim(),
+    type: String(parsed.type || '').trim(),
+    color: String(parsed.color || '').trim(),
+    sizeOrCapacity: String(parsed.sizeOrCapacity || '').trim(),
+    material: String(parsed.material || '').trim(),
+    keywords,
+  };
+}
+
+async function searchAmazonEgyptByKeywordsServer(
+  queries: string[],
+  product: Record<string, any>,
+  keywords: string[],
+  marketerUid?: string,
+  traderId?: string | null
+) {
+  try {
+    const query = queries[0] || '';
+    if (!query) {
+      return { platform: 'amazon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
+    }
+
+    let clientId = process.env.AMAZON_LWA_CLIENT_ID || process.env.SP_API_CLIENT_ID || '';
+    let clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET || process.env.SP_API_CLIENT_SECRET || '';
+    let refreshToken = process.env.AMAZON_REFRESH_TOKEN || process.env.SP_API_REFRESH_TOKEN || '';
+    if (marketerUid) {
+      const saved = marketerSpApiStore.get(marketerUid);
+      if (saved?.keyMode === 'custom' && saved.clientId && saved.encryptedClientSecret) {
+        const decSecret = decryptServerLwaRefreshToken(saved.encryptedClientSecret);
+        if (decSecret) {
+          clientId = saved.clientId;
+          clientSecret = decSecret;
+        }
+      }
+    }
+
+    const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    if (traderId && supabaseUrl && (serviceRoleKey || supabaseAnonKey)) {
+      try {
+        const keyToUse = serviceRoleKey || supabaseAnonKey;
+        const traderResp = await fetch(
+          `${supabaseUrl}/rest/v1/traders?select=refresh_token,seller_id&or=(id.eq.${encodeURIComponent(traderId)},seller_id.eq.${encodeURIComponent(traderId)})&limit=1`,
+          {
+            headers: {
+              apikey: keyToUse,
+              Authorization: `Bearer ${keyToUse}`,
+            },
+            signal: AbortSignal.timeout(6000),
+          }
+        );
+        if (traderResp.ok) {
+          const rows = (await traderResp.json()) as any[];
+          const tok = String(rows?.[0]?.refresh_token || '').trim();
+          if (tok) refreshToken = decryptServerLwaRefreshToken(tok) || tok;
+        }
+      } catch {
+        // Continue with available token source or return real error below
+      }
+    }
+
+    const accessToken = await getAmazonLwaAccessToken(
+      clientId || undefined,
+      clientSecret || undefined,
+      refreshToken || undefined
+    );
+
+    const catalogUrl = validateSafeOutboundUrl(
+      `https://sellingpartnerapi-eu.amazon.com/catalog/2022-04-01/items?marketplaceIds=${AMAZON_EG_MARKETPLACE_ID_IMG}&keywords=${encodeURIComponent(query)}&includedData=summaries,images,attributes,salesRanks&pageSize=15`
+    );
+    if (!catalogUrl) {
+      throw new Error('Invalid Amazon SP-API URL');
+    }
+
+    const res = await fetch(catalogUrl.toString(), {
+      method: 'GET',
+      headers: {
+        'x-amz-access-token': accessToken,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        platform: 'amazon',
+        status: 'error',
+        message: IMAGE_SEARCH_PLATFORM_ERROR,
+        errorDetail: `SP-API HTTP ${res.status}: ${errText.slice(0, 200)}`,
+        items: [],
+        lowestPrice: null,
+        lowestSeller: null,
+      };
+    }
+
+    const data: any = await res.json();
+    const rawItems: any[] = Array.isArray(data?.items) ? data.items : [];
+    const asins = rawItems.map((it) => String(it?.asin || '').trim()).filter(Boolean).slice(0, 10);
+    const priceByAsin = new Map<string, { price: number; shipping: string | null; seller: string | null }>();
+
+    if (asins.length > 0) {
+      try {
+        const pricingUrl = validateSafeOutboundUrl(
+          `https://sellingpartnerapi-eu.amazon.com/products/pricing/v0/price?MarketplaceId=${AMAZON_EG_MARKETPLACE_ID_IMG}&ItemType=Asin&Asins=${encodeURIComponent(asins.join(','))}`
+        );
+        if (pricingUrl) {
+          const pRes = await fetch(pricingUrl.toString(), {
+            method: 'GET',
+            headers: {
+              'x-amz-access-token': accessToken,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (pRes.ok) {
+            const pData: any = await pRes.json();
+            const payloads: any[] = Array.isArray(pData?.payload) ? pData.payload : [];
+            for (const pl of payloads) {
+              const asin = String(pl?.ASIN || '').trim();
+              const firstOffer = pl?.Product?.Offers?.[0];
+              const amt = parseNumericPriceEgp(
+                firstOffer?.BuyingPrice?.LandedPrice?.Amount ??
+                  firstOffer?.BuyingPrice?.ListingPrice?.Amount
+              );
+              if (asin && amt > 0) {
+                const shipAmt = parseNumericPriceEgp(firstOffer?.BuyingPrice?.Shipping?.Amount);
+                priceByAsin.set(asin, {
+                  price: amt,
+                  shipping: firstOffer?.BuyingPrice?.Shipping?.Amount === 0 ? 'شحن مجاني' : shipAmt > 0 ? `${shipAmt} ج.م شحن` : null,
+                  seller: firstOffer?.FulfillmentChannel === 'AMAZON' ? 'Amazon Egypt (FBA)' : 'بائع على أمازون',
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Pricing endpoint optional
+      }
+    }
+
+    const items = rawItems
+      .map((raw) => {
+        const asin = String(raw?.asin || '').trim();
+        const summary = Array.isArray(raw?.summaries) ? raw.summaries[0] : null;
+        const title = String(summary?.itemName || raw?.attributes?.item_name?.[0]?.value || '').trim();
+        if (!asin || !title) return null;
+        const brand = String(summary?.brand || raw?.attributes?.brand?.[0]?.value || '').trim();
+        const imageUrl = sanitizeImageSearchHttpUrl(raw?.images?.[0]?.images?.[0]?.link);
+        const listPriceAmt = parseNumericPriceEgp(raw?.attributes?.list_price?.[0]?.value);
+        const pricing = priceByAsin.get(asin);
+        const price = pricing?.price ?? (listPriceAmt > 0 ? listPriceAmt : null);
+        return {
+          platform: 'amazon',
+          external_id: asin,
+          title,
+          seller_name: pricing?.seller || brand || 'Amazon Egypt',
+          price,
+          original_price: pricing?.price && listPriceAmt > pricing.price ? listPriceAmt : null,
+          currency: 'EGP',
+          shipping_info: pricing?.shipping || null,
+          rating: null,
+          reviews_count: null,
+          match_score: computeCompetitorMatchScore(product, keywords, title, brand),
+          product_url: `https://www.amazon.eg/dp/${encodeURIComponent(asin)}`,
+          image_url: imageUrl || null,
+        };
+      })
+      .filter(Boolean) as any[];
+
+    items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+    const priced = items.filter((i) => typeof i.price === 'number' && i.price > 0);
+    return {
+      platform: 'amazon',
+      status: items.length > 0 ? 'ok' : 'empty',
+      items,
+      lowestPrice: priced.length > 0 ? priced[0].price : null,
+      lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
+    };
+  } catch (err: any) {
+    return {
+      platform: 'amazon',
+      status: 'error',
+      message: IMAGE_SEARCH_PLATFORM_ERROR,
+      errorDetail: err?.message || String(err),
+      items: [],
+      lowestPrice: null,
+      lowestSeller: null,
+    };
+  }
+}
+
+async function searchNoonEgyptByKeywordsServer(
+  queries: string[],
+  product: Record<string, any>,
+  keywords: string[]
+) {
+  const query = queries[0] || '';
+  if (!query) {
+    return { platform: 'noon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
+  }
+  try {
+    const safeUrl = validateSafeOutboundUrl(
+      `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(query)}&limit=15&page=1`
+    );
+    if (!safeUrl) throw new Error('Invalid Noon URL');
+
+    const res = await fetch(safeUrl.toString(), {
+      method: 'GET',
+      headers: {
+        ...SCRAPE_BROWSER_HEADERS,
+        Accept: 'application/json, text/plain, */*',
+        'x-locale': 'ar-eg',
+        'x-country': 'eg',
+        Referer: 'https://www.noon.com/egypt-ar/',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!res.ok) {
+      return {
+        platform: 'noon',
+        status: 'error',
+        message: IMAGE_SEARCH_PLATFORM_ERROR,
+        errorDetail: `Noon HTTP ${res.status}`,
+        items: [],
+        lowestPrice: null,
+        lowestSeller: null,
+      };
+    }
+
+    const data: any = await res.json();
+    const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
+    const items = hits
+      .slice(0, 15)
+      .map((hit) => {
+        const title = String(hit?.name || '').trim();
+        const sku = String(hit?.sku || '').trim();
+        const slug = String(hit?.url || '').trim();
+        if (!title || (!sku && !slug)) return null;
+        const salePrice = parseNumericPriceEgp(hit?.sale_price);
+        const origPrice = parseNumericPriceEgp(hit?.price);
+        const currentPrice = salePrice > 0 ? salePrice : origPrice > 0 ? origPrice : null;
+        const imageKey = String(hit?.image_key || '').trim();
+        const imageUrl = imageKey
+          ? `https://f.nooncdn.com/p/${imageKey}.jpg`
+          : sanitizeImageSearchHttpUrl(hit?.image_url);
+        const productUrl = slug
+          ? `https://www.noon.com/egypt-ar/${slug.replace(/^\/+/, '')}/${sku}/p/`
+          : `https://www.noon.com/egypt-ar/search/?q=${encodeURIComponent(sku)}`;
+
+        return {
+          platform: 'noon',
+          external_id: sku || slug,
+          title,
+          seller_name: String(hit?.seller_name || hit?.brand || 'نون مصر').trim(),
+          price: currentPrice,
+          original_price: salePrice > 0 && origPrice > salePrice ? origPrice : null,
+          currency: 'EGP',
+          shipping_info: hit?.is_express ? 'شحن إكسبرس (نون)' : null,
+          rating: typeof hit?.product_rating?.value === 'number' ? hit.product_rating.value : null,
+          reviews_count: typeof hit?.product_rating?.count === 'number' ? hit.product_rating.count : null,
+          match_score: computeCompetitorMatchScore(product, keywords, title, hit?.brand),
+          product_url: sanitizeImageSearchHttpUrl(productUrl),
+          image_url: sanitizeImageSearchHttpUrl(imageUrl) || null,
+        };
+      })
+      .filter(Boolean) as any[];
+
+    items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+    const priced = items.filter((i) => typeof i.price === 'number' && i.price > 0);
+    return {
+      platform: 'noon',
+      status: items.length > 0 ? 'ok' : 'empty',
+      items,
+      lowestPrice: priced.length > 0 ? priced[0].price : null,
+      lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
+    };
+  } catch (err: any) {
+    return {
+      platform: 'noon',
+      status: 'error',
+      message: IMAGE_SEARCH_PLATFORM_ERROR,
+      errorDetail: err?.message || String(err),
+      items: [],
+      lowestPrice: null,
+      lowestSeller: null,
+    };
+  }
+}
+
+async function searchJumiaEgyptByKeywordsServer(
+  queries: string[],
+  product: Record<string, any>,
+  keywords: string[]
+) {
+  const query = queries[0] || '';
+  if (!query) {
+    return { platform: 'jumia', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
+  }
+  try {
+    const safeUrl = validateSafeOutboundUrl(
+      `https://www.jumia.com.eg/catalog/?q=${encodeURIComponent(query)}`
+    );
+    if (!safeUrl) throw new Error('Invalid Jumia URL');
+
+    const res = await fetch(safeUrl.toString(), {
+      method: 'GET',
+      headers: SCRAPE_BROWSER_HEADERS,
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (!res.ok) {
+      return {
+        platform: 'jumia',
+        status: 'error',
+        message: IMAGE_SEARCH_PLATFORM_ERROR,
+        errorDetail: `Jumia HTTP ${res.status}`,
+        items: [],
+        lowestPrice: null,
+        lowestSeller: null,
+      };
+    }
+
+    const html = await res.text();
+    const $ = cheerio.load(html);
+    const items: any[] = [];
+
+    $('article.prd').each((_, el) => {
+      if (items.length >= 15) return;
+      const card = $(el);
+      const linkEl = card.find('a.core').first();
+      const rawHref = String(linkEl.attr('href') || '').trim();
+      const title = card.find('h3.name').first().text().trim();
+      if (!title || !rawHref) return;
+
+      const fullUrl = rawHref.startsWith('http')
+        ? rawHref
+        : `https://www.jumia.com.eg${rawHref.startsWith('/') ? '' : '/'}${rawHref}`;
+      const priceVal = parseNumericPriceEgp(card.find('.prc').first().text());
+      const oldPriceVal = parseNumericPriceEgp(card.find('.old').first().text());
+      const imgRaw = card.find('img').first().attr('data-src') || card.find('img').first().attr('src') || '';
+      const brand = String(card.attr('data-brand') || linkEl.attr('data-brand') || '').trim();
+      const sku = String(linkEl.attr('data-id') || card.attr('data-id') || fullUrl.slice(-30));
+      const ratingText = card.find('.stars').first().text().trim();
+      const ratingVal = ratingText ? parseFloat(ratingText) : NaN;
+      const revText = card.find('.rev').first().text().trim();
+      const revMatch = /(\d+)/.exec(revText);
+      const reviewsCount = revMatch ? parseInt(revMatch[1], 10) : NaN;
+      const isExpress = card.find('.bdg._xpr').length > 0 || /جوميـا إكسبرس|Jumia Express/i.test(card.text());
+
+      items.push({
+        platform: 'jumia',
+        external_id: sku,
+        title,
+        seller_name: brand || 'جوميا مصر',
+        price: priceVal > 0 ? priceVal : null,
+        original_price: oldPriceVal > priceVal && priceVal > 0 ? oldPriceVal : null,
+        currency: 'EGP',
+        shipping_info: isExpress ? 'جوميا إكسبرس' : null,
+        rating: Number.isFinite(ratingVal) && ratingVal > 0 && ratingVal <= 5 ? ratingVal : null,
+        reviews_count: Number.isFinite(reviewsCount) && reviewsCount >= 0 ? reviewsCount : null,
+        match_score: computeCompetitorMatchScore(product, keywords, title, brand),
+        product_url: sanitizeImageSearchHttpUrl(fullUrl),
+        image_url: sanitizeImageSearchHttpUrl(imgRaw) || null,
+      });
+    });
+
+    items.sort((a, b) => (a.price ?? Number.POSITIVE_INFINITY) - (b.price ?? Number.POSITIVE_INFINITY));
+    const priced = items.filter((i) => typeof i.price === 'number' && i.price > 0);
+    return {
+      platform: 'jumia',
+      status: items.length > 0 ? 'ok' : 'empty',
+      items,
+      lowestPrice: priced.length > 0 ? priced[0].price : null,
+      lowestSeller: priced.length > 0 ? priced[0].seller_name : null,
+    };
+  } catch (err: any) {
+    return {
+      platform: 'jumia',
+      status: 'error',
+      message: IMAGE_SEARCH_PLATFORM_ERROR,
+      errorDetail: err?.message || String(err),
+      items: [],
+      lowestPrice: null,
+      lowestSeller: null,
+    };
+  }
+}
+
+app.post('/api/image-competitor-search', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const action = String(body.action || 'search').trim();
+    const imageDataUrl = String(body.imageDataUrl || '').trim();
+    const traderId = body.traderId ? String(body.traderId).trim() : null;
+    const incomingKeywords: string[] = Array.isArray(body.keywords)
+      ? body.keywords.map((k: unknown) => String(k || '').trim()).filter(Boolean).slice(0, 12)
+      : [];
+    const incomingRecognized =
+      body.recognizedProduct && typeof body.recognizedProduct === 'object'
+        ? body.recognizedProduct
+        : {};
+
+    const marketer = await resolveAuthenticatedMarketer(req).catch(() => null);
+
+    let recognizedProduct: Record<string, any> = {
+      productNameAr: String(incomingRecognized.productNameAr || '').trim(),
+      productNameEn: String(incomingRecognized.productNameEn || '').trim(),
+      brand: String(incomingRecognized.brand || '').trim(),
+      category: String(incomingRecognized.category || '').trim(),
+      type: String(incomingRecognized.type || '').trim(),
+      color: String(incomingRecognized.color || '').trim(),
+      sizeOrCapacity: String(incomingRecognized.sizeOrCapacity || '').trim(),
+      material: String(incomingRecognized.material || '').trim(),
+      keywords:
+        incomingKeywords.length > 0
+          ? incomingKeywords
+          : Array.isArray(incomingRecognized.keywords)
+            ? incomingRecognized.keywords.map(String).filter(Boolean)
+            : [],
+    };
+
+    if (action !== 'search_keywords') {
+      if (!imageDataUrl) {
+        return res.status(400).json({ success: false, error: 'يرجى رفع صورة منتج صالحة.' });
+      }
+      const parsed = parseImageDataUrlPayload(imageDataUrl);
+      if (!parsed || !IMAGE_SEARCH_ALLOWED_MIME.has(parsed.mimeType)) {
+        return res.status(400).json({
+          success: false,
+          error: 'صيغة الصورة غير مدعومة. الصيغ المسموحة: JPG, PNG, WEBP.',
+        });
+      }
+      if (parsed.approxBytes > IMAGE_SEARCH_MAX_BYTES) {
+        return res.status(400).json({
+          success: false,
+          error: 'حجم الصورة يتجاوز الحد المسموح (10MB).',
+        });
+      }
+
+      recognizedProduct = await analyzeProductImageServer(parsed.base64, parsed.mimeType);
+      if (incomingKeywords.length > 0) {
+        recognizedProduct.keywords = incomingKeywords;
+      }
+
+      if (action === 'analyze') {
+        return res.json({
+          success: true,
+          step: 'recognized',
+          recognizedProduct,
+          keywords: recognizedProduct.keywords,
+        });
+      }
+    }
+
+    const activeKeywords =
+      incomingKeywords.length > 0 ? incomingKeywords : recognizedProduct.keywords || [];
+    const queries = buildImageCompetitorQueries(recognizedProduct, activeKeywords);
+    if (queries.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'لم يتم العثور على كلمات بحث صالحة. عدّل كلمات البحث وحاول مرة أخرى.',
+      });
+    }
+
+    const [amazonRes, noonRes, jumiaRes] = await Promise.all([
+      searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId),
+      searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords),
+      searchJumiaEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords),
+    ]);
+
+    const platforms = {
+      amazon: amazonRes,
+      noon: noonRes,
+      jumia: jumiaRes,
+    };
+
+    const allItems = [...amazonRes.items, ...noonRes.items, ...jumiaRes.items];
+    const pricedItems = allItems
+      .filter((it) => typeof it.price === 'number' && it.price > 0)
+      .sort((a, b) => a.price - b.price);
+
+    const overallLowest =
+      pricedItems.length > 0
+        ? {
+            price: pricedItems[0].price,
+            platform: pricedItems[0].platform,
+            seller_name: pricedItems[0].seller_name,
+            title: pricedItems[0].title,
+            product_url: pricedItems[0].product_url,
+          }
+        : null;
+
+    return res.json({
+      success: true,
+      searchId: null,
+      recognizedProduct,
+      keywords: activeKeywords,
+      queriesUsed: queries,
+      platforms,
+      overallLowest,
+      totalResults: allItems.length,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    console.error('[Image Competitor Search API Error]:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'حدث خطأ أثناء تحليل الصورة والبحث عن المنافسين.',
+    });
+  }
+});
+
 app.all('/api/*', (req, res) => {
   res.status(404).json({
     success: false,
@@ -8960,20 +9338,37 @@ async function startServer() {
     const server = http.createServer(app);
 
     if (process.env.NODE_ENV !== 'production') {
-      try {
-        const { createServer: createViteServer } = await import('vite');
-        const vite = await createViteServer({
-          server: { 
-            middlewareMode: true,
-            hmr: false,
-            watch: null,
-          },
-          appType: 'spa',
-        });
-        app.use(vite.middlewares);
-      } catch (viteErr) {
-        console.warn('[Vite Middleware warning]:', viteErr);
-      }
+      let viteMiddleware: any = null;
+      const viteInitPromise = (async () => {
+        try {
+          const { createServer: createViteServer } = await import('vite');
+          const vite = await createViteServer({
+            server: {
+              middlewareMode: true,
+              hmr: false,
+              watch: null,
+            },
+            appType: 'spa',
+          });
+          viteMiddleware = vite.middlewares;
+        } catch (viteErr) {
+          console.warn('[Vite Middleware warning]:', viteErr);
+        }
+      })();
+
+      app.use((req, res, next) => {
+        if (viteMiddleware) {
+          return viteMiddleware(req, res, next);
+        }
+        viteInitPromise
+          .then(() => {
+            if (viteMiddleware) {
+              return viteMiddleware(req, res, next);
+            }
+            return next();
+          })
+          .catch(next);
+      });
     } else {
       const distPath = path.join(process.cwd(), 'dist');
       app.use(express.static(distPath, {

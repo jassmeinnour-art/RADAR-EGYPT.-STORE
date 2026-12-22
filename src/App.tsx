@@ -81,6 +81,7 @@ const SubscriptionsPage = lazyWithPreload(() => import('./components/Subscriptio
 const HelpPage = lazyWithPreload(() => import('./components/HelpPage'));
 const WatchlistManager = lazyWithPreload(() => import('./components/WatchlistManager'));
 const ProductImageStudio = lazyWithPreload(() => import('./components/ProductImageStudio'));
+const ImageCompetitorSearchPage = lazyWithPreload(() => import('./components/ImageCompetitorSearchPage'));
 const OwnerDashboard = lazyWithPreload(() => import('./components/OwnerDashboard'));
 
 export const OWNER_EMAIL = 'jassmeinnour@gmail.com';
@@ -98,6 +99,7 @@ const TAB_PRELOADERS: Partial<Record<WorkspaceTab, () => Promise<unknown>>> = {
   reports: PerformanceDashboard.preload,
   trending: PerformanceDashboard.preload,
   radar: PriceComparisonEngine.preload,
+  image_competitors: ImageCompetitorSearchPage.preload,
   auto_pricing: PriceComparisonEngine.preload,
   price_comparison: PriceComparisonEngine.preload,
   watchlist: WatchlistManager.preload,
@@ -404,6 +406,7 @@ export default function App() {
       reports: <PerformanceDashboard onShowToast={showToast} />,
       trending: <PerformanceDashboard onShowToast={showToast} />,
       radar: <PriceComparisonEngine onShowToast={showToast} />,
+      image_competitors: <ImageCompetitorSearchPage onShowToast={showToast} />,
       auto_pricing: <PriceComparisonEngine onShowToast={showToast} />,
       price_comparison: <PriceComparisonEngine onShowToast={showToast} />,
       watchlist: (
@@ -544,6 +547,7 @@ export default function App() {
                   split_invoices: '/invoices/split',
                   reports: '/reports',
                   radar: '/competitors',
+                  image_competitors: '/image-competitors',
                   watchlist: '/watchlist',
                   analytics: '/analytics',
                   platforms_guide: '/connections',
@@ -630,6 +634,7 @@ export default function App() {
                       reports: 'التقارير والمؤشرات المالية',
                       trending: 'التقارير والمؤشرات المالية',
                       radar: 'رادار المنافسين ومقارنة الأسعار',
+                      image_competitors: 'البحث بالصورة عن المنافسين',
                       auto_pricing: 'محرك التسعير الآلي',
                       price_comparison: 'مقارنة الأسعار الذكية',
                       watchlist: 'قائمة المتابعة وتنبيهات الأسعار',
@@ -731,6 +736,7 @@ export default function App() {
                     split_invoices: '/invoices/split',
                     reports: '/reports',
                     radar: '/competitors',
+                    image_competitors: '/image-competitors',
                     watchlist: '/watchlist',
                     analytics: '/analytics',
                     platforms_guide: '/connections',

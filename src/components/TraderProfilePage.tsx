@@ -34,7 +34,15 @@ import {
   Settings,
   FileSpreadsheet
 } from 'lucide-react';
-import { multiTenantDb, Trader, Product, formatSupabaseError } from '../lib/supabase';
+import {
+  multiTenantDb,
+  Trader,
+  Product,
+  formatSupabaseError,
+  isDemoOrOrphanProduct,
+  purgeFakeDemoProductsFromStorageAndDb,
+  supabaseClient,
+} from '../lib/supabase';
 import { EmergencyErrorBanner } from './EmergencyLoginButton';
 import { isMaintenanceModeActive, MAINTENANCE_MODE_BLOCK_MESSAGE } from '../utils/maintenanceMode';
 import { FetchProductsModal } from './FetchProductsModal';
@@ -90,6 +98,7 @@ export const TraderProfilePage: React.FC<TraderProfilePageProps> = ({
   const loadData = async () => {
     setIsLoading(true);
     try {
+      void purgeFakeDemoProductsFromStorageAndDb(supabaseClient);
       const allTraders = await multiTenantDb.getTradersByUser('current-user');
       const currentTrader = allTraders.find(t => t.id === traderId);
       if (currentTrader) {
@@ -102,7 +111,7 @@ export const TraderProfilePage: React.FC<TraderProfilePageProps> = ({
           gmail: currentTrader.gmail || currentTrader.email || ''
         });
         const prods = await multiTenantDb.getProductsByTrader(traderId);
-        setProducts(prods);
+        setProducts(Array.isArray(prods) ? prods.filter(p => !isDemoOrOrphanProduct(p)) : []);
         const invs = await multiTenantDb.getInvoicesByTrader(traderId);
         setInvoices(invs);
       }
@@ -178,7 +187,7 @@ export const TraderProfilePage: React.FC<TraderProfilePageProps> = ({
       }
 
       const updatedProds = await multiTenantDb.getProductsByTrader(traderId);
-      setProducts(updatedProds);
+      setProducts(Array.isArray(updatedProds) ? updatedProds.filter(p => !isDemoOrOrphanProduct(p)) : []);
       setPullNotice(outcome.message);
       if (onShowToast) onShowToast(outcome.message);
     } catch (err: any) {
@@ -529,8 +538,8 @@ export const TraderProfilePage: React.FC<TraderProfilePageProps> = ({
               <div className="py-20 text-center bg-slate-950/40 rounded-3xl border border-dashed border-slate-800 space-y-4">
                 <Package className="w-16 h-16 text-slate-700 mx-auto" />
                 <div className="space-y-1">
-                  <h4 className="text-white font-bold">لا يوجد منتجات لهذا التاجر بعد</h4>
-                  <p className="text-slate-500 text-xs">اضغط إضافة منتج يدوي أو مزامنة لجلب المنتجات من المنصات</p>
+                  <h4 className="text-white font-bold">لا توجد منتجات بعد - اسحب من أمازون</h4>
+                  <p className="text-slate-500 text-xs">اضغط سحب المنتجات من أمازون أو استورد ملف المنتجات لعرض المنتجات الحقيقية</p>
                 </div>
               </div>
             ) : (

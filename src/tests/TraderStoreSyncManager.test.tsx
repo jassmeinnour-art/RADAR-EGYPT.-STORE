@@ -36,6 +36,8 @@ vi.mock('../lib/supabase', () => ({
     })),
   },
   isSupabaseConfigured: true,
+  isDemoOrOrphanProduct: vi.fn(() => false),
+  purgeFakeDemoProductsFromStorageAndDb: vi.fn(async () => undefined),
   getSupabaseSyncConfig: () => ({
     url: 'https://test-project.supabase.co',
     anonKey: 'anon-key-test',

@@ -30,6 +30,7 @@ import {
 import {
   supabase,
   isDemoOrOrphanProduct,
+  purgeFakeDemoProductsFromStorageAndDb,
   Trader,
   Product,
 } from '../lib/supabase';
@@ -166,6 +167,7 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
     setFetchError(false);
     setFetchErrorMessage(null);
     try {
+      void purgeFakeDemoProductsFromStorageAndDb(supabase);
       // 1. Fetch trader: supabase.from('traders').select('*').eq('id', id).single()
       const { data: traderData, error: traderError } = await supabase
         .from('traders')
@@ -1047,8 +1049,8 @@ export const TraderDetailPage: React.FC<TraderDetailPageProps> = ({
         {displayedProducts.length === 0 ? (
           <GlobalEmptyState
             icon={<Package className="w-10 h-10 text-amber-400" />}
-            message="لا توجد منتجات مسجلة لهذا الفلتر"
-            description={activePlatformFilter !== 'all' ? `لم يتم العثور على منتجات لمنصة ${activePlatformFilter}` : 'أضف أول منتج لمتجر هذا التاجر'}
+            message="لا توجد منتجات بعد - اسحب من أمازون"
+            description={activePlatformFilter !== 'all' ? `لم يتم العثور على منتجات لمنصة ${activePlatformFilter}` : 'لا توجد منتجات مسحوبة من Amazon SP-API لهذا التاجر حتى الآن'}
             actionLabel="إضافة منتج جديد"
             onActionClick={() => setIsAddModalOpen(true)}
           >
