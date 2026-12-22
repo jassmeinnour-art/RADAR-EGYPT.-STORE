@@ -8944,35 +8944,113 @@ async function searchAmazonEgyptByKeywordsServer(
   product: Record<string, any>,
   keywords: string[],
   marketerUid?: string,
-  traderId?: string | null
+  traderId?: string | null,
+  marketerAccessToken?: string
 ) {
   try {
-    const query = queries[0] || '';
-    if (!query) {
-      return { platform: 'amazon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
+    const activeQueries = queries.filter((q) => q && q.trim().length >= 2).slice(0, 4);
+    if (activeQueries.length === 0) {
+      return { platform: 'amazon', status: 'empty', queriesTried: [], items: [], lowestPrice: null, lowestSeller: null };
+    }
+
+    let s: Record<string, any> = {};
+    let dbTrader: Record<string, any> | null = null;
+    const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    const dbReadToken = serviceRoleKey || marketerAccessToken || supabaseAnonKey;
+
+    if (supabaseUrl && dbReadToken) {
+      try {
+        const sbHeaders = { apikey: supabaseAnonKey || dbReadToken, Authorization: `Bearer ${dbReadToken}` };
+        const settingsRes = await fetch(`${supabaseUrl}/rest/v1/settings?select=*&limit=25`, {
+          headers: sbHeaders,
+          signal: AbortSignal.timeout(5000),
+        });
+        if (settingsRes.ok) {
+          const rows = (await settingsRes.json()) as any[];
+          if (Array.isArray(rows)) {
+            const ordered = [
+              ...rows.filter((r) => r?.id === 'amazon_sp_api_settings'),
+              ...rows.filter((r) => r?.id !== 'amazon_sp_api_settings'),
+            ];
+            for (const row of ordered) {
+              if (row && typeof row === 'object') {
+                if (typeof row.key === 'string' && row.value != null && String(row.value).trim()) s[row.key.trim()] = row.value;
+                for (const [k, v] of Object.entries(row)) {
+                  if (v !== undefined && v !== null && String(v).trim() && s[k] === undefined) s[k] = v;
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+
+      try {
+        const sbHeaders = { apikey: supabaseAnonKey || dbReadToken, Authorization: `Bearer ${dbReadToken}` };
+        const traderEndpoint = traderId && traderId !== 'all'
+          ? `${supabaseUrl}/rest/v1/traders?select=*&or=(id.eq.${encodeURIComponent(traderId)},seller_id.eq.${encodeURIComponent(traderId)})&limit=1`
+          : marketerUid
+            ? `${supabaseUrl}/rest/v1/traders?select=*&user_id=eq.${encodeURIComponent(marketerUid)}&limit=10`
+            : `${supabaseUrl}/rest/v1/traders?select=*&order=created_at.desc&limit=15`;
+        const traderResp = await fetch(traderEndpoint, { headers: sbHeaders, signal: AbortSignal.timeout(5000) });
+        if (traderResp.ok) {
+          const rows = (await traderResp.json()) as any[];
+          if (Array.isArray(rows) && rows.length > 0) {
+            dbTrader =
+              rows.find((r) => r?.amazon_refresh_token || r?.refresh_token || r?.api_keys?.amazon?.refreshToken) ||
+              rows[0];
+          }
+        }
+      } catch {
+        // non-fatal
+      }
     }
 
     let clientId = normalizeCredentialValue(
-      process.env.AMAZON_CLIENT_ID ||
+      process.env.SP_API_CLIENT_ID ||
+        process.env.AMAZON_CLIENT_ID ||
         process.env.LWA_CLIENT_ID ||
         process.env.AMAZON_LWA_CLIENT_ID ||
-        process.env.SP_API_CLIENT_ID ||
+        s.sp_api_client_id ||
+        s.SP_API_CLIENT_ID ||
+        s.client_id ||
+        s.clientId ||
+        s.amazon_client_id ||
+        s.AMAZON_CLIENT_ID ||
         AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID
     );
     let clientSecret = normalizeCredentialValue(
-      process.env.AMAZON_CLIENT_SECRET ||
+      process.env.SP_API_CLIENT_SECRET ||
+        process.env.AMAZON_CLIENT_SECRET ||
         process.env.LWA_CLIENT_SECRET ||
         process.env.AMAZON_LWA_CLIENT_SECRET ||
-        process.env.SP_API_CLIENT_SECRET ||
+        s.sp_api_client_secret ||
+        s.SP_API_CLIENT_SECRET ||
+        s.client_secret ||
+        s.clientSecret ||
+        s.amazon_client_secret ||
+        s.AMAZON_CLIENT_SECRET ||
         AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_SECRET
     );
     let refreshToken = normalizeCredentialValue(
-      process.env.AMAZON_REFRESH_TOKEN ||
+      dbTrader?.amazon_refresh_token ||
+        dbTrader?.refresh_token ||
+        dbTrader?.api_keys?.amazon?.refreshToken ||
+        dbTrader?.api_keys?.amazon?.refresh_token ||
+        s.refresh_token ||
+        s.refreshToken ||
+        s.amazon_refresh_token ||
+        s.AMAZON_REFRESH_TOKEN ||
         process.env.SP_API_REFRESH_TOKEN ||
+        process.env.AMAZON_REFRESH_TOKEN ||
+        process.env.REFRESH_TOKEN ||
         AMAZON_SP_API_CONFIG.DEFAULT_REFRESH_TOKEN
     );
+
     if (marketerUid) {
-      const saved = marketerSpApiStore.get(marketerUid);
+      const saved = marketerSpApiStore.get(marketerUid) || (await getMarketerSpApiSettingsServer(marketerUid, marketerAccessToken));
       if (saved?.keyMode === 'custom' && saved.clientId && saved.encryptedClientSecret) {
         const decSecret = decryptServerLwaRefreshToken(saved.encryptedClientSecret);
         if (decSecret) {
@@ -8982,42 +9060,36 @@ async function searchAmazonEgyptByKeywordsServer(
       }
     }
 
-    const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-    if (traderId && supabaseUrl && (serviceRoleKey || supabaseAnonKey)) {
-      try {
-        const keyToUse = serviceRoleKey || supabaseAnonKey;
-        const traderResp = await fetch(
-          `${supabaseUrl}/rest/v1/traders?select=refresh_token,seller_id&or=(id.eq.${encodeURIComponent(traderId)},seller_id.eq.${encodeURIComponent(traderId)})&limit=1`,
-          {
-            headers: {
-              apikey: keyToUse,
-              Authorization: `Bearer ${keyToUse}`,
-            },
-            signal: AbortSignal.timeout(6000),
-          }
-        );
-        if (traderResp.ok) {
-          const rows = (await traderResp.json()) as any[];
-          const tok = String(rows?.[0]?.refresh_token || '').trim();
-          if (tok) refreshToken = decryptServerLwaRefreshToken(tok) || tok;
-        }
-      } catch {
-        // Continue with available token source or return real error below
-      }
+    if (refreshToken) {
+      refreshToken = decryptServerLwaRefreshToken(refreshToken) || refreshToken;
     }
 
-    const accessToken = await getAmazonLwaAccessToken(
-      clientId || undefined,
-      clientSecret || undefined,
-      refreshToken || undefined
+    console.log(
+      `[image-competitor-search] amazon creds hasClientId=${Boolean(clientId)} hasClientSecret=${Boolean(
+        clientSecret
+      )} hasRefreshToken=${Boolean(refreshToken)} traderFound=${Boolean(dbTrader?.id)} marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG}`
     );
+
+    let accessToken = '';
+    try {
+      accessToken = await getAmazonLwaAccessToken(
+        clientId || undefined,
+        clientSecret || undefined,
+        refreshToken || undefined
+      );
+      console.log(`[image-competitor-search] amazon access_token=obtained marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG}`);
+    } catch (lwaErr: any) {
+      console.warn(
+        `[image-competitor-search] amazon access_token=failed reason="${String(lwaErr?.message || lwaErr).slice(0, 180)}"`
+      );
+      throw lwaErr;
+    }
 
     const queriesTried: string[] = [];
     let rawItems: any[] = [];
     let lastSpApiError = '';
 
-    for (const q of queries.slice(0, 4)) {
+    for (const q of activeQueries) {
       queriesTried.push(q);
       const catalogUrl = validateSafeOutboundUrl(
         `https://sellingpartnerapi-eu.amazon.com/catalog/2022-04-01/items?marketplaceIds=${AMAZON_EG_MARKETPLACE_ID_IMG}&keywords=${encodeURIComponent(q)}&includedData=summaries,images,attributes,salesRanks&pageSize=15`
@@ -9031,6 +9103,7 @@ async function searchAmazonEgyptByKeywordsServer(
           headers: {
             'x-amz-access-token': accessToken,
             Accept: 'application/json',
+            'User-Agent': 'MerchantRadarEgypt/2.8.0 (Language=Node.js)',
           },
         },
         IMG_SEARCH_AMAZON_CATALOG_TIMEOUT_MS,
@@ -9039,8 +9112,8 @@ async function searchAmazonEgyptByKeywordsServer(
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        lastSpApiError = `SP-API HTTP ${res.status} (Marketplace: ${AMAZON_EG_MARKETPLACE_ID_IMG}): ${errText.slice(0, 200)}`;
-        console.warn(`[image-competitor-search] amazon query="${q}" status=${res.status} err="${lastSpApiError}"`);
+        lastSpApiError = `تم الحصول على Access Token، لكن Catalog API أعاد HTTP ${res.status} (${AMAZON_EG_MARKETPLACE_ID_IMG}): ${errText.slice(0, 200)}`;
+        console.warn(`[image-competitor-search] amazon catalog_api query="${q}" httpStatus=${res.status} err="${lastSpApiError}"`);
         if (res.status === 401 || res.status === 403) {
           return {
             platform: 'amazon',
@@ -9058,7 +9131,7 @@ async function searchAmazonEgyptByKeywordsServer(
 
       const data: any = await res.json();
       const found: any[] = Array.isArray(data?.items) ? data.items : [];
-      console.log(`[image-competitor-search] amazon query="${q}" marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG} HTTP=200 count=${found.length}`);
+      console.log(`[image-competitor-search] amazon catalog_api query="${q}" marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG} httpStatus=${res.status} count=${found.length}`);
       if (found.length > 0) {
         rawItems = found;
         break;
@@ -9192,91 +9265,137 @@ async function searchNoonEgyptByKeywordsServer(
   const items: any[] = [];
   let lastError = '';
 
-  // Clean headers: omitting Accept-Language avoids Noon tarpit/timeout on server fetches
-  const noonHeaders: Record<string, string> = {
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    Accept: 'application/json',
-    'x-locale': 'ar-eg',
-    'x-country': 'eg',
-    Referer: 'https://www.noon.com/egypt-ar/',
+  const buildNoonEndpoints = (q: string) => {
+    const isLatin = /^[\x00-\x7F]+$/.test(q);
+    return [
+      {
+        url: `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(q)}&limit=15&page=1`,
+        locale: isLatin ? 'en-eg' : 'ar-eg',
+      },
+      {
+        url: `https://www.noon.com/_svc/catalog/api/v3/u/${isLatin ? 'egypt-en' : 'egypt-ar'}/search/?q=${encodeURIComponent(q)}`,
+        locale: isLatin ? 'en-eg' : 'ar-eg',
+      },
+    ];
   };
 
   for (const q of queries.slice(0, 4)) {
     queriesTried.push(q);
-    try {
-      const safeUrl = validateSafeOutboundUrl(
-        `https://www.noon.com/_svc/catalog/api/v3/u/search?q=${encodeURIComponent(q)}&limit=15&page=1`
-      );
-      if (!safeUrl) continue;
+    const endpoints = buildNoonEndpoints(q);
+    let querySucceeded = false;
 
-      const res = await fetchImgSearchWithTimeout(
-        safeUrl.toString(),
-        { method: 'GET', headers: noonHeaders },
-        IMG_SEARCH_NOON_TIMEOUT_MS,
-        `بحث Noon Egypt (${q})`
-      );
+    for (const ep of endpoints) {
+      try {
+        const safeUrl = validateSafeOutboundUrl(ep.url);
+        if (!safeUrl) continue;
 
-      if (!res.ok) {
-        lastError = `Noon HTTP ${res.status}`;
-        console.warn(`[image-competitor-search] noon query="${q}" status=${res.status}`);
-        continue;
+        const res = await fetchImgSearchWithTimeout(
+          safeUrl.toString(),
+          {
+            method: 'GET',
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              Accept: 'application/json',
+              'x-locale': ep.locale,
+              'x-country': 'eg',
+              Referer: `https://www.noon.com/${ep.locale === 'en-eg' ? 'egypt-en' : 'egypt-ar'}/`,
+            },
+          },
+          IMG_SEARCH_NOON_TIMEOUT_MS,
+          `بحث Noon Egypt (${q})`
+        );
+
+        const ct = String(res.headers.get('content-type') || '');
+        const rawBody = await res.text().catch(() => '');
+
+        if (!res.ok) {
+          const excerpt = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 260);
+          lastError = `Noon HTTP ${res.status}: ${excerpt || res.statusText || 'خطأ غير محدد'}`;
+          console.warn(
+            `[image-competitor-search] noon full_error query="${q}" url="${ep.url}" httpStatus=${res.status} contentType="${ct}" body="${excerpt}"`
+          );
+          continue;
+        }
+
+        let data: any = null;
+        try {
+          data = rawBody ? JSON.parse(rawBody) : null;
+        } catch {
+          const isChallenge = /Challenge Validation|sec-cpt-if|<html/i.test(rawBody);
+          lastError = isChallenge
+            ? 'Noon WAF Challenge — بحث Noon العام غير متاح عبر API رسمي من هذه البيئة'
+            : `استجابة غير صالحة من Noon (${ct || 'unknown'}): ${rawBody.slice(0, 180)}`;
+          console.warn(
+            `[image-competitor-search] noon non_json query="${q}" url="${ep.url}" contentType="${ct}" body="${rawBody.slice(0, 300)}"`
+          );
+          continue;
+        }
+
+        if (typeof data?.message === 'string' && /unexpected internal error/i.test(data.message)) {
+          lastError = `Noon error: ${data.message}`;
+          console.warn(
+            `[image-competitor-search] noon internal_error query="${q}" url="${ep.url}" payload="${rawBody.slice(0, 400)}"`
+          );
+          continue;
+        }
+
+        querySucceeded = true;
+        const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
+        console.log(`[image-competitor-search] noon query="${q}" HTTP=200 hits=${hits.length} nbHits=${data?.nbHits ?? 0}`);
+
+        for (const hit of hits.slice(0, 15)) {
+          const title = String(hit?.name || '').trim();
+          const sku = String(hit?.sku || '').trim();
+          const slug = String(hit?.url || '').trim();
+          if (!title || (!sku && !slug)) continue;
+          const dedupeKey = sku || slug;
+          if (seenSkus.has(dedupeKey)) continue;
+          seenSkus.add(dedupeKey);
+
+          const salePrice = parseNumericPriceEgp(hit?.sale_price);
+          const origPrice = parseNumericPriceEgp(hit?.price);
+          const currentPrice = salePrice > 0 ? salePrice : origPrice > 0 ? origPrice : null;
+          const imageKey = String(hit?.image_key || '').trim();
+          const imageUrl = imageKey
+            ? `https://f.nooncdn.com/p/${imageKey}.jpg`
+            : sanitizeImageSearchHttpUrl(hit?.image_url);
+          const productUrl = slug
+            ? `https://www.noon.com/egypt-ar/${slug.replace(/^\/+/, '')}/${sku}/p/`
+            : `https://www.noon.com/egypt-ar/search/?q=${encodeURIComponent(sku)}`;
+
+          items.push({
+            platform: 'noon',
+            external_id: dedupeKey,
+            title,
+            seller_name: String(hit?.seller_name || hit?.brand || 'نون مصر').trim(),
+            price: currentPrice,
+            original_price: salePrice > 0 && origPrice > salePrice ? origPrice : null,
+            currency: 'EGP',
+            shipping_info: hit?.is_express ? 'شحن إكسبرس (نون)' : null,
+            rating: typeof hit?.product_rating?.value === 'number' ? hit.product_rating.value : null,
+            reviews_count: typeof hit?.product_rating?.count === 'number' ? hit.product_rating.count : null,
+            match_score: computeCompetitorMatchScore(product, keywords, title, hit?.brand),
+            product_url: sanitizeImageSearchHttpUrl(productUrl),
+            image_url: sanitizeImageSearchHttpUrl(imageUrl) || null,
+          });
+        }
+        break;
+      } catch (err: any) {
+        lastError = err?.message || String(err);
+        console.warn(`[image-competitor-search] noon query="${q}" error="${lastError}"`);
       }
-
-      const data: any = await res.json();
-      const hits: any[] = Array.isArray(data?.hits) ? data.hits : [];
-      console.log(`[image-competitor-search] noon query="${q}" HTTP=200 hits=${hits.length} nbHits=${data?.nbHits ?? 0}`);
-
-      for (const hit of hits.slice(0, 15)) {
-        const title = String(hit?.name || '').trim();
-        const sku = String(hit?.sku || '').trim();
-        const slug = String(hit?.url || '').trim();
-        if (!title || (!sku && !slug)) continue;
-        const dedupeKey = sku || slug;
-        if (seenSkus.has(dedupeKey)) continue;
-        seenSkus.add(dedupeKey);
-
-        const salePrice = parseNumericPriceEgp(hit?.sale_price);
-        const origPrice = parseNumericPriceEgp(hit?.price);
-        const currentPrice = salePrice > 0 ? salePrice : origPrice > 0 ? origPrice : null;
-        const imageKey = String(hit?.image_key || '').trim();
-        const imageUrl = imageKey
-          ? `https://f.nooncdn.com/p/${imageKey}.jpg`
-          : sanitizeImageSearchHttpUrl(hit?.image_url);
-        const productUrl = slug
-          ? `https://www.noon.com/egypt-ar/${slug.replace(/^\/+/, '')}/${sku}/p/`
-          : `https://www.noon.com/egypt-ar/search/?q=${encodeURIComponent(sku)}`;
-
-        items.push({
-          platform: 'noon',
-          external_id: dedupeKey,
-          title,
-          seller_name: String(hit?.seller_name || hit?.brand || 'نون مصر').trim(),
-          price: currentPrice,
-          original_price: salePrice > 0 && origPrice > salePrice ? origPrice : null,
-          currency: 'EGP',
-          shipping_info: hit?.is_express ? 'شحن إكسبرس (نون)' : null,
-          rating: typeof hit?.product_rating?.value === 'number' ? hit.product_rating.value : null,
-          reviews_count: typeof hit?.product_rating?.count === 'number' ? hit.product_rating.count : null,
-          match_score: computeCompetitorMatchScore(product, keywords, title, hit?.brand),
-          product_url: sanitizeImageSearchHttpUrl(productUrl),
-          image_url: sanitizeImageSearchHttpUrl(imageUrl) || null,
-        });
-      }
-
-      if (items.length >= 8) break;
-    } catch (err: any) {
-      lastError = err?.message || String(err);
-      console.warn(`[image-competitor-search] noon query="${q}" error="${lastError}"`);
     }
+
+    if (querySucceeded && items.length >= 8) break;
   }
 
   if (items.length === 0 && lastError) {
     return {
       platform: 'noon',
       status: 'error',
-      message: IMAGE_SEARCH_PLATFORM_ERROR,
-      errorDetail: lastError,
+      message: 'بحث Noon العام غير متاح عبر API رسمي حاليًا',
+      errorDetail: `${lastError} (بحث نون العام لا يوفر واجهة Search API رسمية ومستقرة لجميع الخوادم)`,
       queriesTried,
       items: [],
       lowestPrice: null,
@@ -9324,8 +9443,7 @@ async function searchJumiaEgyptByKeywordsServer(
         {
           method: 'GET',
           headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'User-Agent': 'MerchantRadarEgypt/2.8.0 (Compatible Catalog Search)',
             Accept: 'text/html',
           },
         },
@@ -9333,28 +9451,41 @@ async function searchJumiaEgyptByKeywordsServer(
         `بحث Jumia Egypt (${q})`
       );
 
+      if (res.status === 403) {
+        console.warn(`[image-competitor-search] jumia blocked query="${q}" status=403`);
+        return {
+          platform: 'jumia',
+          status: 'blocked',
+          message: 'جوميا تمنع جلب النتائج حاليًا',
+          errorDetail: 'Jumia HTTP 403 — جوميا تمنع جلب نتائج البحث من السيرفر حاليًا',
+          queriesTried,
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        };
+      }
+
       if (!res.ok) {
-        lastError =
-          res.status === 403
-            ? 'Jumia HTTP 403 (حماية ضد الطلبات الآلية تمنع الجلب من السيرفر حاليًا)'
-            : `Jumia HTTP ${res.status}`;
+        lastError = `Jumia HTTP ${res.status}`;
         console.warn(`[image-competitor-search] jumia query="${q}" status=${res.status}`);
-        if (res.status === 403) {
-          return {
-            platform: 'jumia',
-            status: 'error',
-            message: IMAGE_SEARCH_PLATFORM_ERROR,
-            errorDetail: lastError,
-            queriesTried,
-            items: [],
-            lowestPrice: null,
-            lowestSeller: null,
-          };
-        }
         continue;
       }
 
       const html = await res.text();
+      if (/cf-browser-verification|Just a moment\.\.\.|\/cdn-cgi\/challenge-platform|Attention Required/i.test(html)) {
+        console.warn(`[image-competitor-search] jumia challenge_page query="${q}"`);
+        return {
+          platform: 'jumia',
+          status: 'blocked',
+          message: 'جوميا تمنع جلب النتائج حاليًا',
+          errorDetail: 'Jumia HTTP 403/Challenge — جوميا تمنع جلب نتائج البحث من السيرفر حاليًا',
+          queriesTried,
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        };
+      }
+
       const $ = cheerio.load(html);
 
       $('article.prd').each((_, el) => {
@@ -9596,7 +9727,7 @@ app.post('/api/image-competitor-search', async (req, res) => {
       const platformKey = requestedPlatform as 'amazon' | 'noon' | 'jumia';
       const runner =
         platformKey === 'amazon'
-          ? () => searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId)
+          ? () => searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId, marketer?.accessToken)
           : platformKey === 'noon'
             ? () => searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)
             : () => searchJumiaEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords);
@@ -9614,7 +9745,7 @@ app.post('/api/image-competitor-search', async (req, res) => {
 
     const [amazonTimed, noonTimed, jumiaTimed] = await Promise.all([
       runTimedPlatformServer('amazon', () =>
-        searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId)
+        searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId, marketer?.accessToken)
       ),
       runTimedPlatformServer('noon', () =>
         searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)

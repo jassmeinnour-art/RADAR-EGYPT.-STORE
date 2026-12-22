@@ -651,4 +651,207 @@ describe('ImageCompetitorSearchPage UI', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('displays explicit blocked message for Jumia without hiding Noon results or showing 0 as completed search', async () => {
+    vi.spyOn(imgHelper, 'compressImageToDataUrl').mockResolvedValue({
+      dataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+      mimeType: 'image/webp',
+      originalBytes: 102400,
+      compressedBytes: 25600,
+    });
+
+    vi.spyOn(imgHelper, 'invokeImageCompetitorApi').mockImplementation(async (payload) => {
+      if (payload.action === 'analyze') {
+        return {
+          success: true,
+          step: 'recognized',
+          timingMs: 3200,
+          recognizedProduct: {
+            productNameAr: 'هيكل سرير مزدوج مودرن باللون الأبيض',
+            productNameEn: 'Modern White Double Bed Frame',
+            brand: '',
+            category: 'أثاث',
+            type: 'هيكل سرير',
+            color: 'أبيض',
+            sizeOrCapacity: 'مزدوج',
+            material: 'خشب',
+            keywords: ['هيكل سرير مزدوج مودرن باللون الأبيض', 'Modern White Double Bed Frame'],
+          },
+          keywords: ['هيكل سرير مزدوج مودرن باللون الأبيض', 'Modern White Double Bed Frame'],
+        };
+      }
+      if (payload.platform === 'amazon') {
+        return {
+          success: true,
+          platform: 'amazon',
+          timingMs: 310,
+          queriesUsed: ['هيكل سرير مزدوج مودرن باللون الأبيض'],
+          result: {
+            platform: 'amazon',
+            status: 'error',
+            message: PLATFORM_ERROR_TEXT,
+            errorDetail: 'تم الحصول على Access Token، لكن Catalog API أعاد HTTP 403',
+            queriesTried: ['هيكل سرير مزدوج مودرن باللون الأبيض'],
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          },
+        };
+      }
+      if (payload.platform === 'noon') {
+        return {
+          success: true,
+          platform: 'noon',
+          timingMs: 280,
+          queriesUsed: ['هيكل سرير مزدوج مودرن باللون الأبيض'],
+          result: {
+            platform: 'noon',
+            status: 'ok',
+            queriesTried: ['هيكل سرير مزدوج مودرن باللون الأبيض'],
+            items: [
+              {
+                platform: 'noon',
+                external_id: 'NOON-BED-1',
+                title: 'هيكل سرير مزدوج أبيض مودرن',
+                seller_name: 'نون مصر',
+                price: 5400,
+                original_price: 6200,
+                currency: 'EGP',
+                shipping_info: 'شحن إكسبرس (نون)',
+                rating: 4.7,
+                reviews_count: 19,
+                match_score: 88,
+                product_url: 'https://www.noon.com/egypt-ar/modern-white-bed/p/',
+                image_url: null,
+              },
+            ],
+            lowestPrice: 5400,
+            lowestSeller: 'نون مصر',
+          },
+        };
+      }
+      return {
+        success: true,
+        platform: 'jumia',
+        timingMs: 145,
+        queriesUsed: ['هيكل سرير مزدوج مودرن باللون الأبيض'],
+        result: {
+          platform: 'jumia',
+          status: 'blocked',
+          message: 'جوميا تمنع جلب النتائج حاليًا',
+          errorDetail: 'Jumia HTTP 403 — جوميا تمنع جلب نتائج البحث من السيرفر حاليًا',
+          queriesTried: ['هيكل سرير مزدوج مودرن باللون الأبيض'],
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        },
+      };
+    });
+
+    render(<ImageCompetitorSearchPage onShowToast={vi.fn()} />);
+
+    fireEvent.change(screen.getByTestId('image-upload-input'), {
+      target: { files: [new File(['bed'], 'bed.jpg', { type: 'image/jpeg' })] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByAltText('معاينة صورة المنتج')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /ابحث عن المنافسين/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-blocked-jumia')).toHaveTextContent('جوميا تمنع جلب النتائج حاليًا');
+      expect(screen.getByTestId('platform-error-amazon')).toHaveTextContent('Access Token');
+      expect(screen.getByText('هيكل سرير مزدوج أبيض مودرن')).toBeInTheDocument();
+    });
+
+    const jumiaSection = screen.getByTestId('platform-section-jumia');
+    expect(jumiaSection).toHaveTextContent('محجوب من المنصة');
+    expect(jumiaSection).toHaveTextContent('145ms');
+    expect(jumiaSection).not.toHaveTextContent('0 منتج');
+  });
+
+  it('falls back to /api/image-competitor-search when Edge Function returns HTTP 200 with result.status === error (e.g. Noon WAF)', async () => {
+    const supaMod = await import('../lib/supabase');
+    const prevConfigured = (supaMod as any).isSupabaseConfigured;
+    const prevClient = (supaMod as any).supabaseClient;
+
+    const invokeMock = vi.fn().mockResolvedValue({
+      data: {
+        success: true,
+        platform: 'noon',
+        timingMs: 210,
+        result: {
+          platform: 'noon',
+          status: 'error',
+          message: PLATFORM_ERROR_TEXT,
+          errorDetail: 'Noon HTTP 500: unexpected internal error encountered',
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        },
+      },
+      error: null,
+    });
+
+    (supaMod as any).isSupabaseConfigured = true;
+    (supaMod as any).supabaseClient = { functions: { invoke: invokeMock } };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          platform: 'noon',
+          queriesUsed: ['Modern White Double Bed Frame'],
+          timingMs: 310,
+          result: {
+            platform: 'noon',
+            status: 'ok',
+            queriesTried: ['Modern White Double Bed Frame'],
+            items: [
+              {
+                platform: 'noon',
+                external_id: 'NOON-OK-FALLBACK',
+                title: 'White Double Bed Frame Modern',
+                seller_name: 'نون مصر',
+                price: 4990,
+                original_price: null,
+                currency: 'EGP',
+                shipping_info: null,
+                rating: null,
+                reviews_count: null,
+                match_score: 76,
+                product_url: 'https://www.noon.com/egypt-ar/white-bed/NOON-OK-FALLBACK/p/',
+                image_url: null,
+              },
+            ],
+            lowestPrice: 4990,
+            lowestSeller: 'نون مصر',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    try {
+      const res = await imgHelper.invokeImageCompetitorApi({
+        action: 'search_platform',
+        platform: 'noon',
+        keywords: ['Modern White Double Bed Frame'],
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/image-competitor-search',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(res.success).toBe(true);
+      expect(res.result?.status).toBe('ok');
+      expect(res.result?.items[0].external_id).toBe('NOON-OK-FALLBACK');
+    } finally {
+      (supaMod as any).isSupabaseConfigured = prevConfigured;
+      (supaMod as any).supabaseClient = prevClient;
+      fetchSpy.mockRestore();
+    }
+  });
 });

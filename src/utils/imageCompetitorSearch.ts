@@ -50,7 +50,7 @@ export interface ImageCompetitorItem {
 
 export interface PlatformSearchResult {
   platform: CompetitorPlatform;
-  status: 'ok' | 'empty' | 'error' | 'not_enabled';
+  status: 'ok' | 'empty' | 'error' | 'not_enabled' | 'blocked';
   message?: string;
   errorDetail?: string;
   queriesTried?: string[];
@@ -460,6 +460,8 @@ async function invokeImageCompetitorApiOnce(
   const startedAt = Date.now();
   let edgeFailureNote = '';
 
+  let edgeFallbackCandidate: ImageCompetitorSearchResponse | null = null;
+
   // 1. Primary path: Supabase Edge Function `image-competitor-search` (POST JSON Base64)
   if (isSupabaseConfigured && supabaseClient) {
     let edgeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -503,11 +505,24 @@ async function invokeImageCompetitorApiOnce(
 
       if (!error && data && typeof data === 'object') {
         const elapsed = Date.now() - startedAt;
-        console.info(`[image-competitor-search] stage=${stageLabel} via=edge status=ok durationMs=${elapsed}`);
-        return {
+        const edgeRes: ImageCompetitorSearchResponse = {
           ...(data as ImageCompetitorSearchResponse),
           timingMs: (data as any)?.timingMs ?? elapsed,
         };
+        const edgePlatformErr =
+          payload.action === 'search_platform' &&
+          (edgeRes.result?.status === 'error' || edgeRes.result?.status === 'blocked');
+
+        if (!edgePlatformErr) {
+          console.info(`[image-competitor-search] stage=${stageLabel} via=edge status=ok durationMs=${elapsed}`);
+          return edgeRes;
+        }
+        console.warn(
+          `[image-competitor-search] stage=${stageLabel} via=edge returned platform=${edgeRes.result?.status} ("${
+            edgeRes.result?.errorDetail || edgeRes.result?.message || ''
+          }") — trying server /api/image-competitor-search`
+        );
+        edgeFallbackCandidate = edgeRes;
       }
 
       if (data && (data.code === 'TRIAL_EXPIRED' || data.code === 'TRIAL_LIMIT_REACHED')) {
@@ -607,6 +622,9 @@ async function invokeImageCompetitorApiOnce(
     ) as ImageCompetitorSearchResponse;
 
     if (!resp.ok && !json.success) {
+      if (edgeFallbackCandidate) {
+        return edgeFallbackCandidate;
+      }
       console.warn(
         `[image-competitor-search] stage=${stageLabel} via=api status=${resp.status} durationMs=${elapsed} reason="${json.error || ''}"`
       );
@@ -636,12 +654,26 @@ async function invokeImageCompetitorApiOnce(
       };
     }
 
+    if (
+      edgeFallbackCandidate &&
+      (json.result?.status === 'error' || json.result?.status === 'blocked') &&
+      edgeFallbackCandidate.result?.status !== 'ok'
+    ) {
+      // If both Edge and Server API failed for this platform, prefer whichever gives clearer detail
+      return (edgeFallbackCandidate.result?.errorDetail?.length || 0) >= (json.result?.errorDetail?.length || 0)
+        ? edgeFallbackCandidate
+        : { ...json, timingMs: json.timingMs ?? elapsed };
+    }
+
     console.info(`[image-competitor-search] stage=${stageLabel} via=api status=ok durationMs=${elapsed}`);
     return {
       ...json,
       timingMs: json.timingMs ?? elapsed,
     };
   } catch (err: any) {
+    if (edgeFallbackCandidate) {
+      return edgeFallbackCandidate;
+    }
     const elapsed = Date.now() - startedAt;
     const isTimeout = isAbortOrTimeoutError(err);
     const reasonText = String(controller.signal.reason?.message || err?.message || 'خطأ شبكة');
