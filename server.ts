@@ -3908,15 +3908,44 @@ class AmazonLwaTokenExchangeError extends Error {
  * Login with Amazon (`https://api.amazon.com/auth/o2/token`) using `grant_type: refresh_token`.
  * Never issues fake access tokens or masks real Amazon LWA errors.
  */
+function normalizeCredentialValue(raw?: string | null): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  // Strip accidental surrounding single/double quotes copied from .env or dashboard UI
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 async function exchangeAmazonLwaRefreshToken(params: {
   clientId?: string;
   clientSecret?: string;
   refreshToken?: string;
   forceRefresh?: boolean;
 }): Promise<CachedLwaAccessToken> {
-  const clientId = (params.clientId || AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID || '').trim();
-  const clientSecret = (params.clientSecret || AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_SECRET || '').trim();
-  const plainRefreshToken = decryptServerLwaRefreshToken(params.refreshToken || '');
+  const clientId = normalizeCredentialValue(
+    params.clientId ||
+      process.env.AMAZON_CLIENT_ID ||
+      process.env.LWA_CLIENT_ID ||
+      process.env.AMAZON_LWA_CLIENT_ID ||
+      process.env.SP_API_CLIENT_ID ||
+      AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID
+  );
+  const clientSecret = normalizeCredentialValue(
+    params.clientSecret ||
+      process.env.AMAZON_CLIENT_SECRET ||
+      process.env.LWA_CLIENT_SECRET ||
+      process.env.AMAZON_LWA_CLIENT_SECRET ||
+      process.env.SP_API_CLIENT_SECRET ||
+      AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_SECRET
+  );
+  const plainRefreshToken = normalizeCredentialValue(
+    decryptServerLwaRefreshToken(params.refreshToken || '')
+  );
 
   if (!plainRefreshToken) {
     throw new AmazonLwaTokenExchangeError(
@@ -3975,7 +4004,6 @@ async function exchangeAmazonLwaRefreshToken(params: {
       errDesc = rawText.trim();
     }
 
-    console.log('[Amazon LWA Token Exchange Response]', response.status, errCode, errDesc);
     const isExpiredOrRevoked =
       response.status === 400 ||
       response.status === 401 ||
@@ -3984,7 +4012,12 @@ async function exchangeAmazonLwaRefreshToken(params: {
       errCode === 'unauthorized_client' ||
       errCode === 'invalid_client';
 
-    const realAmazonError = `خطأ من أمازون LWA (${response.status} - ${errCode})${errDesc ? `: ${errDesc}` : ''}`;
+    const actionableHint =
+      errCode === 'invalid_client'
+        ? ' — تأكد أن AMAZON_CLIENT_ID و AMAZON_CLIENT_SECRET في إعدادات الخادم يطابقان نفس تطبيق LWA النشط في Amazon Developer Console (بدون مسافات أو علامات تنصيص أو مفتاح مدوّر قديم).'
+        : '';
+
+    const realAmazonError = `خطأ من أمازون LWA (${response.status} - ${errCode})${errDesc ? `: ${errDesc}` : ''}${actionableHint}`;
 
     throw new AmazonLwaTokenExchangeError(
       realAmazonError,
@@ -8731,8 +8764,11 @@ function extractInteractionTextOutput(interaction: any): string {
 }
 
 async function analyzeProductImageServer(base64: string, mimeType: string) {
-  if (!process.env.GEMINI_API_KEY) {
-    throw new Error('مفتاح GEMINI_API_KEY غير مضبوط على السيرفر.');
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    const err: any = new Error('مفتاح GEMINI_API_KEY غير مضبوط على السيرفر.');
+    err.code = 'MISSING_GEMINI_API_KEY';
+    throw err;
   }
 
   const prompt = [
@@ -8830,9 +8866,25 @@ async function searchAmazonEgyptByKeywordsServer(
       return { platform: 'amazon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null };
     }
 
-    let clientId = process.env.AMAZON_LWA_CLIENT_ID || process.env.SP_API_CLIENT_ID || '';
-    let clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET || process.env.SP_API_CLIENT_SECRET || '';
-    let refreshToken = process.env.AMAZON_REFRESH_TOKEN || process.env.SP_API_REFRESH_TOKEN || '';
+    let clientId = normalizeCredentialValue(
+      process.env.AMAZON_CLIENT_ID ||
+        process.env.LWA_CLIENT_ID ||
+        process.env.AMAZON_LWA_CLIENT_ID ||
+        process.env.SP_API_CLIENT_ID ||
+        AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_ID
+    );
+    let clientSecret = normalizeCredentialValue(
+      process.env.AMAZON_CLIENT_SECRET ||
+        process.env.LWA_CLIENT_SECRET ||
+        process.env.AMAZON_LWA_CLIENT_SECRET ||
+        process.env.SP_API_CLIENT_SECRET ||
+        AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_SECRET
+    );
+    let refreshToken = normalizeCredentialValue(
+      process.env.AMAZON_REFRESH_TOKEN ||
+        process.env.SP_API_REFRESH_TOKEN ||
+        AMAZON_SP_API_CONFIG.DEFAULT_REFRESH_TOKEN
+    );
     if (marketerUid) {
       const saved = marketerSpApiStore.get(marketerUid);
       if (saved?.keyMode === 'custom' && saved.clientId && saved.encryptedClientSecret) {
@@ -9333,10 +9385,17 @@ app.post('/api/image-competitor-search', async (req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
-    console.error('[Image Competitor Search API Error]:', err);
+    const rawMsg = String(err?.message || 'حدث خطأ أثناء تحليل الصورة والبحث عن المنافسين.');
+    const envKey = (process.env.GEMINI_API_KEY || '').trim();
+    const safeMsg = (envKey && envKey.length >= 6 ? rawMsg.split(envKey).join('[REDACTED]') : rawMsg).replace(
+      /AIza[0-9A-Za-z\-_]{16,}/g,
+      '[REDACTED]'
+    );
+    console.error('[Image Competitor Search API Error]:', safeMsg);
     return res.status(500).json({
       success: false,
-      error: err?.message || 'حدث خطأ أثناء تحليل الصورة والبحث عن المنافسين.',
+      ...(err?.code ? { code: String(err.code) } : {}),
+      error: safeMsg,
     });
   }
 });

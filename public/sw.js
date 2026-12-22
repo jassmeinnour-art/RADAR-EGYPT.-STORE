@@ -4,7 +4,7 @@
 // Aligned strictly with permitted domains in index.html CSP
 // ============================================================================
 
-const CACHE_VERSION = 'v1.6.0';
+const CACHE_VERSION = 'v1.6.1';
 const STATIC_CACHE = `radar-static-${CACHE_VERSION}`;
 const IMAGE_CACHE = `radar-images-${CACHE_VERSION}`;
 const FONT_CACHE = `radar-fonts-${CACHE_VERSION}`;
@@ -551,6 +551,15 @@ function shouldBypassCache(url) {
 
   // Never intercept domains outside our index.html allowlist
   if (!isAllowedCacheDomain(url)) {
+    return true;
+  }
+
+  // Never intercept dev / AI Studio preview hosts so live assets are never stale
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.endsWith('.run.app')
+  ) {
     return true;
   }
 

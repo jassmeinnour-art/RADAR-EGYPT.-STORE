@@ -205,10 +205,21 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64: string; appr
   return { mimeType, base64, approxBytes };
 }
 
+function redactSecrets(text: string, secret?: string): string {
+  let out = String(text || '');
+  if (secret && secret.length >= 6) {
+    out = out.split(secret).join('[REDACTED]');
+  }
+  out = out.replace(/AIza[0-9A-Za-z\-_]{16,}/g, '[REDACTED]');
+  return out;
+}
+
 async function analyzeImageWithGemini(base64: string, mimeType: string): Promise<RecognizedProduct> {
-  const apiKey = Deno.env.get('GEMINI_API_KEY') || '';
+  const apiKey = (Deno.env.get("GEMINI_API_KEY") || "").trim();
   if (!apiKey) {
-    throw new Error('مفتاح GEMINI_API_KEY غير مضبوط في متغيرات بيئة Supabase Edge Functions.');
+    const err: any = new Error('مفتاح GEMINI_API_KEY غير مضبوط في متغيرات بيئة Supabase Edge Functions Secrets.');
+    err.code = 'MISSING_GEMINI_API_KEY';
+    throw err;
   }
 
   const prompt = [
@@ -279,8 +290,22 @@ async function analyzeImageWithGemini(base64: string, mimeType: string): Promise
   );
 
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`فشل تحليل الصورة عبر Vision AI (HTTP ${response.status}): ${errText.slice(0, 300)}`);
+    const rawErrText = await response.text().catch(() => '');
+    let geminiReason = '';
+    let geminiStatus = '';
+    try {
+      const parsedErr = JSON.parse(rawErrText);
+      geminiReason = String(parsedErr?.error?.message || parsedErr?.message || '').trim();
+      geminiStatus = String(parsedErr?.error?.status || parsedErr?.error?.code || '').trim();
+    } catch {
+      geminiReason = rawErrText.trim();
+    }
+    const safeReason = redactSecrets(geminiReason || `HTTP ${response.status}`, apiKey).slice(0, 400);
+    const err: any = new Error(
+      `خطأ من Gemini API (HTTP ${response.status}${geminiStatus ? ` — ${geminiStatus}` : ''}): ${safeReason}`
+    );
+    err.code = 'GEMINI_API_ERROR';
+    throw err;
   }
 
   const data = await response.json();
@@ -1049,10 +1074,12 @@ Deno.serve(async (req: Request) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
+    const rawMsg = err?.message || 'حدث خطأ أثناء تحليل الصورة والبحث عن المنافسين.';
     return jsonResponse(
       {
         success: false,
-        error: err?.message || 'حدث خطأ أثناء تحليل الصورة والبحث عن المنافسين.',
+        ...(err?.code ? { code: String(err.code) } : {}),
+        error: redactSecrets(rawMsg, (Deno.env.get("GEMINI_API_KEY") || "").trim()),
       },
       500
     );

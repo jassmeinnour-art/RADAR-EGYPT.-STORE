@@ -203,7 +203,44 @@
           } catch (storageErr) {}
           return false;
         }
-        window.__RADAR_SHOW_BOOT_ERROR__ = function() {};
+        window.__RADAR_SHOW_BOOT_ERROR__ = function(errText) {
+          try {
+            var rootNode = document.getElementById('root');
+            if (!rootNode || rootNode.hasChildNodes()) return;
+            var wrap = document.createElement('div');
+            wrap.setAttribute('dir', 'rtl');
+            wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0f172a;color:#f8fafc;font-family:Cairo,system-ui,sans-serif;text-align:center;';
+            var card = document.createElement('div');
+            card.style.cssText = 'max-width:460px;width:100%;background:#1e293b;border:1px solid rgba(245,158,11,0.4);border-radius:16px;padding:24px;';
+            var title = document.createElement('h2');
+            title.textContent = 'تعذر تحميل واجهة التطبيق';
+            title.style.cssText = 'margin:0 0 10px 0;font-size:18px;font-weight:800;color:#fbbf24;';
+            var msg = document.createElement('p');
+            msg.textContent = String(errText || 'حدث خطأ غير متوقع أثناء التشغيل.');
+            msg.style.cssText = 'margin:0 0 18px 0;font-size:13px;line-height:1.7;color:#cbd5e1;word-break:break-word;';
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = 'إعادة تحميل الصفحة';
+            btn.style.cssText = 'background:#f59e0b;color:#020617;border:none;border-radius:10px;padding:10px 20px;font-size:13px;font-weight:800;cursor:pointer;';
+            btn.onclick = function() {
+              try {
+                if ('serviceWorker' in navigator) {
+                  navigator.serviceWorker.getRegistrations().then(function(regs) {
+                    regs.forEach(function(r) { r.unregister(); });
+                    window.location.reload();
+                  }).catch(function() { window.location.reload(); });
+                  return;
+                }
+              } catch (e) {}
+              window.location.reload();
+            };
+            card.appendChild(title);
+            card.appendChild(msg);
+            card.appendChild(btn);
+            wrap.appendChild(card);
+            rootNode.appendChild(wrap);
+          } catch (e) {}
+        };
 
         // LOOP-SAFE CHUNK ERROR RECOVERY ONLY (never overwrite #root with a blocking error screen)
         window.addEventListener('error', function(e) {
