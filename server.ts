@@ -9198,6 +9198,25 @@ async function searchJumiaEgyptByKeywordsServer(
   }
 }
 
+const IMAGE_SEARCH_CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers':
+    'authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-api-version, x-requested-with, accept',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Max-Age': '86400',
+};
+
+app.use('/api/image-competitor-search', (_req, res, next) => {
+  for (const [k, v] of Object.entries(IMAGE_SEARCH_CORS_HEADERS)) {
+    res.setHeader(k, v);
+  }
+  next();
+});
+
+app.options('/api/image-competitor-search', (_req, res) => {
+  res.status(204).end();
+});
+
 app.post('/api/image-competitor-search', async (req, res) => {
   try {
     const body = req.body || {};
