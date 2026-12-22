@@ -465,5 +465,190 @@ describe('ImageCompetitorSearchPage UI', () => {
     expect(res.error).toContain('image-competitor-search');
     fetchSpy.mockRestore();
   });
-});
 
+  it('shows queriesUsed, queriesTried, not_enabled label, real timings, and never displays fake zero summary when platforms fail or are not enabled', async () => {
+    vi.spyOn(imgHelper, 'compressImageToDataUrl').mockResolvedValue({
+      dataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+      mimeType: 'image/webp',
+      originalBytes: 102400,
+      compressedBytes: 25600,
+    });
+
+    vi.spyOn(imgHelper, 'invokeImageCompetitorApi').mockImplementation(async (payload) => {
+      if (payload.action === 'analyze') {
+        return {
+          success: true,
+          step: 'recognized',
+          timingMs: 4800,
+          recognizedProduct: {
+            productNameAr: 'إطار سرير فردي خشب أبيض',
+            productNameEn: 'White Wooden Single Bed Frame',
+            brand: '',
+            category: 'أثاث',
+            type: 'سرير فردي',
+            color: 'أبيض',
+            sizeOrCapacity: '',
+            material: 'خشب',
+            keywords: ['سرير خشب أبيض', 'white wooden bed frame'],
+          },
+          keywords: ['سرير خشب أبيض', 'white wooden bed frame'],
+        };
+      }
+      if (payload.platform === 'amazon') {
+        return {
+          success: true,
+          platform: 'amazon',
+          timingMs: 287,
+          queriesUsed: ['سرير خشب أبيض', 'white wooden bed frame'],
+          result: {
+            platform: 'amazon',
+            status: 'error',
+            message: PLATFORM_ERROR_TEXT,
+            errorDetail: 'LWA 401 invalid_client',
+            queriesTried: ['سرير خشب أبيض'],
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          },
+        };
+      }
+      if (payload.platform === 'noon') {
+        return {
+          success: true,
+          platform: 'noon',
+          timingMs: 259,
+          queriesUsed: ['سرير خشب أبيض', 'white wooden bed frame'],
+          result: {
+            platform: 'noon',
+            status: 'not_enabled',
+            queriesTried: ['سرير خشب أبيض'],
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          },
+        };
+      }
+      return {
+        success: true,
+        platform: 'jumia',
+        timingMs: 56,
+        queriesUsed: ['سرير خشب أبيض', 'white wooden bed frame'],
+        result: {
+          platform: 'jumia',
+          status: 'error',
+          message: PLATFORM_ERROR_TEXT,
+          errorDetail: 'Jumia HTTP 403',
+          queriesTried: ['سرير خشب أبيض'],
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        },
+      };
+    });
+
+    render(<ImageCompetitorSearchPage onShowToast={vi.fn()} />);
+
+    fireEvent.change(screen.getByTestId('image-upload-input'), {
+      target: { files: [new File(['bed'], 'bed.jpg', { type: 'image/jpeg' })] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByAltText('معاينة صورة المنتج')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /ابحث عن المنافسين/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('image-search-queries-used')).toHaveTextContent('سرير خشب أبيض');
+      expect(screen.getByTestId('image-search-queries-used')).toHaveTextContent('white wooden bed frame');
+      expect(screen.getByTestId('platform-not-enabled-noon')).toHaveTextContent('بحث هذه المنصة غير مفعّل بعد');
+      expect(screen.getByTestId('platform-error-amazon')).toHaveTextContent('LWA 401 invalid_client');
+      expect(screen.getByTestId('platform-error-jumia')).toHaveTextContent('Jumia HTTP 403');
+    });
+
+    const statusBox = screen.getByTestId('image-search-status-box');
+    expect(statusBox).toHaveTextContent('تعذر إتمام البحث في 3 من 3 منصات');
+    expect(statusBox).not.toHaveTextContent('إجمالي النتائج الحقيقية: 0');
+    expect(statusBox).toHaveTextContent('287ms');
+    expect(statusBox).toHaveTextContent('259ms');
+    expect(statusBox).toHaveTextContent('56ms');
+    expect(screen.queryByTestId('image-search-empty-state')).not.toBeInTheDocument();
+  });
+
+  it('falls back to /api/image-competitor-search when an older deployed Edge Function rejects search_platform with HTTP 400', async () => {
+    const supaMod = await import('../lib/supabase');
+    const prevConfigured = (supaMod as any).isSupabaseConfigured;
+    const prevClient = (supaMod as any).supabaseClient;
+
+    const invokeMock = vi.fn().mockResolvedValue({
+      data: null,
+      error: {
+        message: 'Edge Function returned a non-2xx status code',
+        context: new Response(JSON.stringify({ success: false, error: 'يرجى رفع صورة منتج صالحة.' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      },
+    });
+
+    (supaMod as any).isSupabaseConfigured = true;
+    (supaMod as any).supabaseClient = { functions: { invoke: invokeMock } };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          platform: 'noon',
+          queriesUsed: ['سرير خشب أبيض'],
+          timingMs: 240,
+          result: {
+            platform: 'noon',
+            status: 'ok',
+            queriesTried: ['سرير خشب أبيض'],
+            items: [
+              {
+                platform: 'noon',
+                external_id: 'Z_TEST_BED',
+                title: 'سرير أطفال خشبي أبيض',
+                seller_name: 'توياجيتور',
+                price: 9509,
+                original_price: 11939,
+                currency: 'EGP',
+                shipping_info: null,
+                rating: null,
+                reviews_count: null,
+                match_score: 70,
+                product_url: 'https://www.noon.com/egypt-ar/test/Z_TEST_BED/p/',
+                image_url: null,
+              },
+            ],
+            lowestPrice: 9509,
+            lowestSeller: 'توياجيتور',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    try {
+      const res = await imgHelper.invokeImageCompetitorApi({
+        action: 'search_platform',
+        platform: 'noon',
+        keywords: ['سرير خشب أبيض'],
+      });
+      expect(invokeMock).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        '/api/image-competitor-search',
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(res.success).toBe(true);
+      expect(res.result?.status).toBe('ok');
+      expect(res.result?.items).toHaveLength(1);
+      expect(res.result?.items[0].price).toBe(9509);
+    } finally {
+      (supaMod as any).isSupabaseConfigured = prevConfigured;
+      (supaMod as any).supabaseClient = prevClient;
+      fetchSpy.mockRestore();
+    }
+  });
+});

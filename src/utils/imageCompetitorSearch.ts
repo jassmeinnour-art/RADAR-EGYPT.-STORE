@@ -50,9 +50,10 @@ export interface ImageCompetitorItem {
 
 export interface PlatformSearchResult {
   platform: CompetitorPlatform;
-  status: 'ok' | 'empty' | 'error';
+  status: 'ok' | 'empty' | 'error' | 'not_enabled';
   message?: string;
   errorDetail?: string;
+  queriesTried?: string[];
   items: ImageCompetitorItem[];
   lowestPrice: number | null;
   lowestSeller: string | null;
@@ -519,8 +520,14 @@ async function invokeImageCompetitorApiOnce(
         console.warn(
           `[image-competitor-search] stage=${stageLabel} via=edge status=${details.status ?? 'err'} durationMs=${elapsed} reason="${details.message}"`
         );
-        // Surface real Edge Function responses (400/401/403/422/429/500) directly
-        if (!details.shouldFallbackToServerApi) {
+        // If an older deployed Edge Function doesn't support `search_platform` (returns 400 "يرجى رفع صورة منتج صالحة"),
+        // fall back transparently to our Express backend `/api/image-competitor-search`!
+        const isUnsupportedActionOnOldEdge =
+          payload.action === 'search_platform' &&
+          (details.status === 400 || details.status === 405 || details.status === 422 || /يرجى رفع صورة|unknown action|invalid action/i.test(details.message));
+
+        // Surface real Edge Function responses (400/401/403/422/429/500) directly unless incompatible action
+        if (!details.shouldFallbackToServerApi && !isUnsupportedActionOnOldEdge) {
           return {
             success: false,
             code:
@@ -536,9 +543,11 @@ async function invokeImageCompetitorApiOnce(
             }): ${details.message}`,
           };
         }
-        edgeFailureNote = `الدالة image-competitor-search غير متاحة على Supabase (${
-          details.status ? `HTTP ${details.status} — ` : ''
-        }${details.message})`;
+        edgeFailureNote = isUnsupportedActionOnOldEdge
+          ? `الدالة المنشورة على Supabase بإصدار أقدم لا يدعم البحث المنفصل (${details.message}) — تم التحويل للمسار /api/image-competitor-search`
+          : `الدالة image-competitor-search غير متاحة على Supabase (${
+              details.status ? `HTTP ${details.status} — ` : ''
+            }${details.message})`;
       }
     } catch (err: any) {
       const elapsed = Date.now() - startedAt;

@@ -135,6 +135,7 @@ export default function ImageCompetitorSearchPage({
   }>({});
   const [recognizedProduct, setRecognizedProduct] = useState<RecognizedProduct | null>(null);
   const [keywords, setKeywords] = useState<string[]>([]);
+  const [queriesUsed, setQueriesUsed] = useState<string[]>([]);
   const [newKeywordInput, setNewKeywordInput] = useState('');
   const [platforms, setPlatforms] = useState<Record<CompetitorPlatform, PlatformSearchResult> | null>(null);
   const [overallLowest, setOverallLowest] = useState<{
@@ -253,6 +254,7 @@ export default function ImageCompetitorSearchPage({
       });
       setRecognizedProduct(null);
       setKeywords([]);
+      setQueriesUsed([]);
       setPlatforms(null);
       setOverallLowest(null);
       setSavedSearchId(null);
@@ -278,6 +280,7 @@ export default function ImageCompetitorSearchPage({
     setPhaseError(null);
     setRecognizedProduct(null);
     setKeywords([]);
+    setQueriesUsed([]);
     setPlatforms(null);
     setOverallLowest(null);
     setSavedSearchId(null);
@@ -358,16 +361,27 @@ export default function ImageCompetitorSearchPage({
         const durationMs = res.timingMs ?? res.timings?.[`${platformKey}Ms` as const] ?? (Date.now() - start);
         setStageTimings((prev) => ({ ...prev, [`${platformKey}Ms`]: durationMs }));
 
+        if (Array.isArray(res.queriesUsed) && res.queriesUsed.length > 0) {
+          setQueriesUsed((prev) => Array.from(new Set([...prev, ...res.queriesUsed!])));
+        }
+
         const platformResult: PlatformSearchResult =
           res.success && res.result
-            ? res.result
+            ? {
+                ...res.result,
+                queriesTried: res.result.queriesTried || res.queriesUsed,
+              }
             : res.success && res.platforms?.[platformKey]
-            ? res.platforms[platformKey]
+            ? {
+                ...res.platforms[platformKey],
+                queriesTried: res.platforms[platformKey].queriesTried || res.queriesUsed,
+              }
             : {
                 platform: platformKey,
                 status: 'error',
-                message: PLATFORM_DELAYED_TEXT,
+                message: 'فشل الاتصال بالمنصة',
                 errorDetail: res.error || PLATFORM_ERROR_TEXT,
+                queriesTried: res.queriesUsed || activeKeywords.slice(0, 3),
                 items: [],
                 lowestPrice: null,
                 lowestSeller: null,
@@ -375,9 +389,9 @@ export default function ImageCompetitorSearchPage({
 
         nextPlatforms[platformKey] = platformResult;
         console.info(
-          `[image-competitor-search] UI platform=${platformKey} status=${platformResult.status} count=${platformResult.items.length} durationMs=${durationMs}${
-            platformResult.errorDetail ? ` reason="${platformResult.errorDetail}"` : ''
-          }`
+          `[image-competitor-search] UI platform=${platformKey} status=${platformResult.status} count=${platformResult.items.length} durationMs=${durationMs} queries=${JSON.stringify(
+            platformResult.queriesTried || []
+          )}${platformResult.errorDetail ? ` reason="${platformResult.errorDetail}"` : ''}`
         );
 
         setPlatforms({ ...nextPlatforms });
@@ -429,6 +443,7 @@ export default function ImageCompetitorSearchPage({
     setSavedSearchId(null);
     setAddedKeys(new Set());
     setStageTimings({});
+    setQueriesUsed([]);
 
     try {
       // Step 1: Analyze image with Gemini (independent >=120s timeout + 1 auto-retry on abort/timeout)
@@ -606,15 +621,25 @@ export default function ImageCompetitorSearchPage({
     );
   }, [platforms]);
 
-  const allSucceededEmpty = useMemo(() => {
-    if (!platforms) return false;
-    return (
-      totalResultsCount === 0 &&
-      platforms.amazon.status !== 'error' &&
-      platforms.noon.status !== 'error' &&
-      platforms.jumia.status !== 'error'
-    );
+  const platformStatusSummary = useMemo(() => {
+    if (!platforms) {
+      return { okCount: 0, emptyCount: 0, errorCount: 0, notEnabledCount: 0, allVerifiedEmpty: false };
+    }
+    const vals = PLATFORM_ORDER.map((k) => platforms[k]);
+    const okCount = vals.filter((v) => v.status === 'ok').length;
+    const emptyCount = vals.filter((v) => v.status === 'empty').length;
+    const errorCount = vals.filter((v) => v.status === 'error').length;
+    const notEnabledCount = vals.filter((v) => v.status === 'not_enabled').length;
+    return {
+      okCount,
+      emptyCount,
+      errorCount,
+      notEnabledCount,
+      allVerifiedEmpty: totalResultsCount === 0 && emptyCount === 3 && errorCount === 0 && notEnabledCount === 0,
+    };
   }, [platforms, totalResultsCount]);
+
+  const allSucceededEmpty = platformStatusSummary.allVerifiedEmpty;
 
   const visiblePlatforms: CompetitorPlatform[] = useMemo(() => {
     if (filterMode === 'amazon' || filterMode === 'noon' || filterMode === 'jumia') {
@@ -902,9 +927,29 @@ export default function ImageCompetitorSearchPage({
                 )}
                 {phase === 'done' && (
                   <>
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span className="text-emerald-300">
-                      تم البحث — إجمالي النتائج الحقيقية: {totalResultsCount}
+                    {platformStatusSummary.errorCount > 0 || platformStatusSummary.notEnabledCount > 0 ? (
+                      <AlertCircle
+                        className={`w-4 h-4 shrink-0 ${
+                          totalResultsCount > 0 ? 'text-amber-400' : 'text-rose-400'
+                        }`}
+                      />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                    <span
+                      className={
+                        totalResultsCount > 0
+                          ? 'text-emerald-300'
+                          : platformStatusSummary.errorCount > 0 || platformStatusSummary.notEnabledCount > 0
+                          ? 'text-rose-300'
+                          : 'text-amber-200'
+                      }
+                    >
+                      {totalResultsCount > 0
+                        ? `تم البحث — ${totalResultsCount} نتيجة من ${platformStatusSummary.okCount + platformStatusSummary.emptyCount} من 3 منصات`
+                        : platformStatusSummary.errorCount > 0 || platformStatusSummary.notEnabledCount > 0
+                        ? `تعذر إتمام البحث في ${platformStatusSummary.errorCount + platformStatusSummary.notEnabledCount} من 3 منصات — راجع سبب كل منصة أدناه`
+                        : 'تم البحث فعليًا في جميع المنصات — 0 نتائج مطابقة'}
                     </span>
                   </>
                 )}
@@ -975,20 +1020,36 @@ export default function ImageCompetitorSearchPage({
                   {PLATFORM_ORDER.map((pk) => {
                     const ms = stageTimings[`${pk}Ms` as const];
                     const loading = platformLoading[pk];
-                    const status = platforms?.[pk]?.status;
+                    const pRes = platforms?.[pk];
+                    const status = pRes?.status;
                     return (
                       <div
                         key={pk}
-                        className={`px-2 py-1.5 rounded-lg border text-center font-mono ${
+                        className={`px-2 py-1.5 rounded-lg border text-center ${
                           loading
                             ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
                             : status === 'error'
                             ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                            : status === 'not_enabled'
+                            ? 'bg-slate-800/80 border-slate-700 text-slate-300'
+                            : status === 'ok'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                             : 'bg-slate-950/70 border-slate-800 text-slate-300'
                         }`}
                       >
-                        {PLATFORM_LABELS_AR[pk]}:{' '}
-                        {loading ? '...' : typeof ms === 'number' ? `${(ms / 1000).toFixed(1)}s` : '—'}
+                        <div>{PLATFORM_LABELS_AR[pk]}</div>
+                        <div className="font-mono opacity-90">
+                          {loading
+                            ? 'جاري البحث...'
+                            : typeof ms === 'number'
+                            ? ms < 1000
+                              ? `${ms}ms`
+                              : `${(ms / 1000).toFixed(2)}s`
+                            : '—'}
+                          {!loading && status === 'ok' ? ` • ${pRes?.items.length || 0}` : ''}
+                          {!loading && status === 'error' ? ' • خطأ' : ''}
+                          {!loading && status === 'not_enabled' ? ' • غير مفعّل' : ''}
+                        </div>
                       </div>
                     );
                   })}
@@ -1168,6 +1229,24 @@ export default function ImageCompetitorSearchPage({
                 <span>إعادة البحث بالكلمات المعدّلة</span>
               </button>
             </div>
+            {queriesUsed.length > 0 && (
+              <div
+                data-testid="image-search-queries-used"
+                className="flex flex-wrap items-center gap-1.5 pt-2 text-[11px]"
+              >
+                <span className="font-bold text-slate-400">
+                  عبارات البحث الفعلية المُجرّبة في المنصات (من الأضيق للأوسع):
+                </span>
+                {queriesUsed.map((q) => (
+                  <span
+                    key={q}
+                    className="px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-slate-200 font-medium"
+                  >
+                    {q}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Lowest Price Summary Cards */}
@@ -1189,25 +1268,38 @@ export default function ImageCompetitorSearchPage({
 
               {PLATFORM_ORDER.map((p) => {
                 const res = platforms[p];
+                const pMs = stageTimings[`${p}Ms` as const];
                 return (
                   <div
                     key={p}
                     className={`p-4 rounded-2xl bg-slate-950/70 border ${PLATFORM_ACCENTS[p].border} space-y-1`}
                   >
-                    <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
-                      <span className={`w-2 h-2 rounded-full ${PLATFORM_ACCENTS[p].dot}`} />
-                      <span>أقل سعر في {PLATFORM_LABELS_AR[p]}</span>
+                    <div className="text-[11px] font-bold text-slate-400 flex items-center justify-between gap-1.5">
+                      <span className="flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${PLATFORM_ACCENTS[p].dot}`} />
+                        <span>أقل سعر في {PLATFORM_LABELS_AR[p]}</span>
+                      </span>
+                      {typeof pMs === 'number' && (
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {pMs < 1000 ? `${pMs}ms` : `${(pMs / 1000).toFixed(2)}s`}
+                        </span>
+                      )}
                     </div>
                     <div className="text-lg font-black text-white font-mono">
                       {res.lowestPrice
                         ? `${res.lowestPrice.toLocaleString()} ج.م`
                         : res.status === 'error'
-                        ? 'تعذر الجلب'
+                        ? 'فشل الاتصال'
+                        : res.status === 'not_enabled'
+                        ? 'غير مفعّل'
                         : '—'}
                     </div>
                     <div className="text-[11px] text-slate-400 truncate">
-                      {res.items.length} نتيجة
-                      {res.lowestSeller ? ` • ${res.lowestSeller}` : ''}
+                      {res.status === 'not_enabled'
+                        ? 'بحث هذه المنصة غير مفعّل بعد'
+                        : res.status === 'error'
+                        ? res.errorDetail || PLATFORM_ERROR_TEXT
+                        : `${res.items.length} نتيجة${res.lowestSeller ? ` • ${res.lowestSeller}` : ''}`}
                     </div>
                   </div>
                 );
@@ -1307,10 +1399,38 @@ export default function ImageCompetitorSearchPage({
                 </div>
 
                 <div className="p-5">
+                  {Array.isArray(section.queriesTried) && section.queriesTried.length > 0 && (
+                    <div className="mb-4 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                      <span className="font-bold text-slate-300">عبارات البحث المستخدمة فعليًا:</span>
+                      {section.queriesTried.map((qt) => (
+                        <span
+                          key={qt}
+                          className="px-2 py-0.5 rounded-md bg-slate-950 border border-slate-800 text-slate-300"
+                        >
+                          {qt}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {platformLoading[platformKey] ? (
                     <div className="flex items-center justify-center gap-2 py-8 text-xs font-bold text-sky-300">
                       <RefreshCw className="w-4 h-4 animate-spin" />
                       <span>جاري البحث في {PLATFORM_LABELS_AR[platformKey]}...</span>
+                    </div>
+                  ) : section.status === 'not_enabled' ? (
+                    <div
+                      data-testid={`platform-not-enabled-${platformKey}`}
+                      className="flex flex-col items-center justify-center text-center py-8 gap-2 bg-slate-950/60 border border-slate-700 rounded-2xl px-4"
+                    >
+                      <AlertCircle className="w-7 h-7 text-slate-400" />
+                      <p className="text-sm font-black text-slate-200">
+                        بحث هذه المنصة غير مفعّل بعد
+                      </p>
+                      {section.errorDetail && (
+                        <p className="text-[11px] text-slate-400 max-w-xl" dir="ltr">
+                          {section.errorDetail}
+                        </p>
+                      )}
                     </div>
                   ) : section.status === 'error' ? (
                     <div
@@ -1322,14 +1442,14 @@ export default function ImageCompetitorSearchPage({
                         {section.message || PLATFORM_DELAYED_TEXT}
                       </p>
                       {section.errorDetail && (
-                        <p className="text-[11px] text-slate-400 max-w-xl" dir="ltr">
+                        <p className="text-[11px] text-slate-300 max-w-xl break-words" dir="ltr">
                           {section.errorDetail}
                         </p>
                       )}
                     </div>
                   ) : orderedItems.length === 0 ? (
                     <div className="text-center py-8 text-xs font-bold text-slate-400">
-                      {EMPTY_RESULTS_TEXT}
+                      تم البحث فعليًا — 0 نتائج مطابقة. {EMPTY_RESULTS_TEXT}
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
