@@ -152,6 +152,7 @@ describe('Image Competitor Search helpers & routing', () => {
 
 describe('ImageCompetitorSearchPage UI', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     localStorage.clear();
   });
@@ -165,27 +166,40 @@ describe('ImageCompetitorSearchPage UI', () => {
     });
 
     const invokeSpy = vi.spyOn(imgHelper, 'invokeImageCompetitorApi');
-    invokeSpy
-      .mockResolvedValueOnce({
-        success: true,
-        step: 'recognized',
-        recognizedProduct: {
-          productNameAr: 'غلاية كهربائية ستانلس',
-          productNameEn: 'Stainless Electric Kettle',
-          brand: 'Tornado',
-          category: 'أجهزة مطبخ',
-          type: 'غلاية مياه',
-          color: 'فضي',
-          sizeOrCapacity: '1.7 لتر',
-          material: 'ستانلس ستيل',
+    invokeSpy.mockImplementation(async (payload) => {
+      if (payload.action === 'analyze') {
+        return {
+          success: true,
+          step: 'recognized',
+          timingMs: 1200,
+          recognizedProduct: {
+            productNameAr: 'غلاية كهربائية ستانلس',
+            productNameEn: 'Stainless Electric Kettle',
+            brand: 'Tornado',
+            category: 'أجهزة مطبخ',
+            type: 'غلاية مياه',
+            color: 'فضي',
+            sizeOrCapacity: '1.7 لتر',
+            material: 'ستانلس ستيل',
+            keywords: ['غلاية كهربائية', 'Tornado kettle', '1.7L kettle'],
+          },
           keywords: ['غلاية كهربائية', 'Tornado kettle', '1.7L kettle'],
-        },
-        keywords: ['غلاية كهربائية', 'Tornado kettle', '1.7L kettle'],
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        platforms: {
-          amazon: {
+        };
+      }
+      if (payload.action === 'search_platform' && payload.platform === 'amazon') {
+        if (payload.keywords?.includes('كتل استانلس')) {
+          return {
+            success: true,
+            platform: 'amazon',
+            timingMs: 280,
+            result: { platform: 'amazon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null },
+          };
+        }
+        return {
+          success: true,
+          platform: 'amazon',
+          timingMs: 450,
+          result: {
             platform: 'amazon',
             status: 'error',
             message: PLATFORM_ERROR_TEXT,
@@ -194,7 +208,23 @@ describe('ImageCompetitorSearchPage UI', () => {
             lowestPrice: null,
             lowestSeller: null,
           },
-          noon: {
+        };
+      }
+      if (payload.action === 'search_platform' && payload.platform === 'noon') {
+        const isEdited = payload.keywords?.includes('كتل استانلس');
+        if (isEdited) {
+          return {
+            success: true,
+            platform: 'noon',
+            timingMs: 320,
+            result: { platform: 'noon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null },
+          };
+        }
+        return {
+          success: true,
+          platform: 'noon',
+          timingMs: 680,
+          result: {
             platform: 'noon',
             status: 'ok',
             items: [
@@ -217,33 +247,15 @@ describe('ImageCompetitorSearchPage UI', () => {
             lowestPrice: 1199,
             lowestSeller: 'تورنيدو الرسمي',
           },
-          jumia: {
-            platform: 'jumia',
-            status: 'empty',
-            items: [],
-            lowestPrice: null,
-            lowestSeller: null,
-          },
-        },
-        overallLowest: {
-          price: 1199,
-          platform: 'noon',
-          seller_name: 'تورنيدو الرسمي',
-          title: 'Tornado Electric Kettle 1.7L',
-          product_url: 'https://www.noon.com/egypt-ar/tornado-kettle/p/',
-        },
-        totalResults: 1,
-      })
-      .mockResolvedValueOnce({
+        };
+      }
+      return {
         success: true,
-        platforms: {
-          amazon: { platform: 'amazon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null },
-          noon: { platform: 'noon', status: 'empty', items: [], lowestPrice: null, lowestSeller: null },
-          jumia: { platform: 'jumia', status: 'empty', items: [], lowestPrice: null, lowestSeller: null },
-        },
-        overallLowest: null,
-        totalResults: 0,
-      });
+        platform: 'jumia',
+        timingMs: 510,
+        result: { platform: 'jumia', status: 'empty', items: [], lowestPrice: null, lowestSeller: null },
+      };
+    });
 
     render(<ImageCompetitorSearchPage onShowToast={vi.fn()} />);
 
@@ -264,9 +276,11 @@ describe('ImageCompetitorSearchPage UI', () => {
     });
 
     // Amazon error displays exact Arabic message with zero fake items
-    expect(screen.getByTestId('platform-error-amazon')).toHaveTextContent(PLATFORM_ERROR_TEXT);
-    // Noon real item displayed
-    expect(screen.getByText('Tornado Electric Kettle 1.7L')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-error-amazon')).toHaveTextContent(PLATFORM_ERROR_TEXT);
+      expect(screen.getByText('Tornado Electric Kettle 1.7L')).toBeInTheDocument();
+    });
+
     expect(screen.getByText('تطابق 92%')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /فتح المنتج/i })).toHaveAttribute(
       'href',
@@ -289,12 +303,143 @@ describe('ImageCompetitorSearchPage UI', () => {
       expect(screen.getByTestId('image-search-empty-state')).toHaveTextContent(EMPTY_RESULTS_TEXT);
     });
 
-    expect(invokeSpy).toHaveBeenLastCalledWith(
+    expect(invokeSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        action: 'search_keywords',
+        action: 'search_platform',
+        platform: 'noon',
         keywords: expect.arrayContaining(['كتل استانلس']),
+      }),
+      expect.objectContaining({
+        timeoutMs: 120000,
+        maxRetries: 1,
       })
     );
+  });
+
+  it('auto-retries once on aborted/timeout error and triggers onRetry callback', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: false, error: 'The signal has been aborted.' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            step: 'recognized',
+            recognizedProduct: {
+              productNameAr: 'سرير أبيض مودرن',
+              productNameEn: 'Modern White Bed',
+              brand: '',
+              category: 'أثاث',
+              type: 'سرير',
+              color: 'أبيض',
+              sizeOrCapacity: '',
+              material: 'خشب',
+              keywords: ['سرير أبيض', 'white bed'],
+            },
+            keywords: ['سرير أبيض', 'white bed'],
+            timingMs: 2500,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+    const onRetry = vi.fn();
+    const res = await imgHelper.invokeImageCompetitorApi(
+      {
+        action: 'analyze',
+        imageDataUrl: 'data:image/jpeg;base64,AAAA',
+      },
+      { onRetry }
+    );
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(res.success).toBe(true);
+    expect(res.recognizedProduct?.productNameAr).toBe('سرير أبيض مودرن');
+    expect(imgHelper.IMAGE_SEARCH_REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(120000);
+    fetchSpy.mockRestore();
+  });
+
+  it('prevents duplicate analyze calls on rapid double-click and shows retry notice on auto-retry', async () => {
+    vi.spyOn(imgHelper, 'compressImageToDataUrl').mockResolvedValue({
+      dataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+      mimeType: 'image/webp',
+      originalBytes: 102400,
+      compressedBytes: 25600,
+    });
+
+    let resolveAnalyze!: (val: imgHelper.ImageCompetitorSearchResponse) => void;
+    const analyzePromise = new Promise<imgHelper.ImageCompetitorSearchResponse>((resolve) => {
+      resolveAnalyze = resolve;
+    });
+
+    let analyzeCalls = 0;
+    vi.spyOn(imgHelper, 'invokeImageCompetitorApi').mockImplementation(async (payload, opts) => {
+      if (payload.action === 'analyze') {
+        analyzeCalls += 1;
+        opts?.onRetry?.({ attempt: 1, stage: 'analyze', reason: 'The signal has been aborted.' });
+        return analyzePromise;
+      }
+      return {
+        success: true,
+        platform: payload.platform,
+        timingMs: 120,
+        result: {
+          platform: payload.platform || 'noon',
+          status: 'empty',
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        },
+      };
+    });
+
+    render(<ImageCompetitorSearchPage onShowToast={vi.fn()} />);
+
+    fireEvent.change(screen.getByTestId('image-upload-input'), {
+      target: { files: [new File(['bed'], 'bed.jpg', { type: 'image/jpeg' })] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByAltText('معاينة صورة المنتج')).toBeInTheDocument();
+    });
+
+    const searchBtn = screen.getByRole('button', { name: /ابحث عن المنافسين/i });
+    fireEvent.click(searchBtn);
+    fireEvent.click(searchBtn);
+    fireEvent.click(searchBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('image-search-retry-notice')).toHaveTextContent('جاري إعادة المحاولة');
+    });
+    expect(analyzeCalls).toBe(1);
+
+    resolveAnalyze({
+      success: true,
+      step: 'recognized',
+      timingMs: 1800,
+      recognizedProduct: {
+        productNameAr: 'سرير أبيض',
+        productNameEn: 'White Bed',
+        brand: '',
+        category: 'أثاث',
+        type: 'سرير',
+        color: 'أبيض',
+        sizeOrCapacity: '',
+        material: 'خشب',
+        keywords: ['سرير أبيض'],
+      },
+      keywords: ['سرير أبيض'],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('image-search-empty-state')).toHaveTextContent(EMPTY_RESULTS_TEXT);
+    });
   });
 
   it('returns clear diagnostic Arabic error when backend returns HTTP 405', async () => {

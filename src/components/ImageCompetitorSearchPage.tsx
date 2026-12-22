@@ -32,7 +32,9 @@ import {
   type SavedImageSearchRecord,
   PLATFORM_LABELS_AR,
   PLATFORM_ERROR_TEXT,
+  PLATFORM_DELAYED_TEXT,
   EMPTY_RESULTS_TEXT,
+  IMAGE_SEARCH_REQUEST_TIMEOUT_MS,
   validateImageUploadFile,
   compressImageToDataUrl,
   formatBytes,
@@ -116,8 +118,21 @@ export default function ImageCompetitorSearchPage({
   const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
 
   // Analysis & Search state
+  const isRequestInFlightRef = useRef(false);
   const [phase, setPhase] = useState<SearchPhase>('idle');
   const [phaseError, setPhaseError] = useState<string | null>(null);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  const [platformLoading, setPlatformLoading] = useState<Record<CompetitorPlatform, boolean>>({
+    amazon: false,
+    noon: false,
+    jumia: false,
+  });
+  const [stageTimings, setStageTimings] = useState<{
+    analyzeMs?: number;
+    amazonMs?: number;
+    noonMs?: number;
+    jumiaMs?: number;
+  }>({});
   const [recognizedProduct, setRecognizedProduct] = useState<RecognizedProduct | null>(null);
   const [keywords, setKeywords] = useState<string[]>([]);
   const [newKeywordInput, setNewKeywordInput] = useState('');
@@ -271,7 +286,134 @@ export default function ImageCompetitorSearchPage({
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
+  const computeOverallLowest = (
+    current: Record<CompetitorPlatform, PlatformSearchResult>
+  ): {
+    price: number | null;
+    platform: CompetitorPlatform;
+    seller_name: string | null;
+    title: string;
+    product_url: string;
+  } | null => {
+    const priced = [
+      ...(current.amazon?.items || []),
+      ...(current.noon?.items || []),
+      ...(current.jumia?.items || []),
+    ]
+      .filter((it) => typeof it.price === 'number' && it.price > 0)
+      .sort((a, b) => (a.price as number) - (b.price as number));
+
+    if (priced.length === 0) return null;
+    return {
+      price: priced[0].price,
+      platform: priced[0].platform,
+      seller_name: priced[0].seller_name,
+      title: priced[0].title,
+      product_url: priced[0].product_url,
+    };
+  };
+
+  const makeEmptyPlatformResult = (platform: CompetitorPlatform): PlatformSearchResult => ({
+    platform,
+    status: 'empty',
+    items: [],
+    lowestPrice: null,
+    lowestSeller: null,
+  });
+
+  const runParallelPlatformSearches = async (
+    recognized: RecognizedProduct,
+    activeKeywords: string[]
+  ): Promise<Record<CompetitorPlatform, PlatformSearchResult>> => {
+    const nextPlatforms: Record<CompetitorPlatform, PlatformSearchResult> = {
+      amazon: makeEmptyPlatformResult('amazon'),
+      noon: makeEmptyPlatformResult('noon'),
+      jumia: makeEmptyPlatformResult('jumia'),
+    };
+    setPlatforms({ ...nextPlatforms });
+    setOverallLowest(null);
+    setPlatformLoading({ amazon: true, noon: true, jumia: true });
+    setPhase('searching');
+
+    const tasks = PLATFORM_ORDER.map(async (platformKey) => {
+      const start = Date.now();
+      try {
+        const res = await invokeImageCompetitorApi(
+          {
+            action: 'search_platform',
+            platform: platformKey,
+            recognizedProduct: recognized,
+            keywords: activeKeywords,
+            traderId: selectedTraderId || null,
+            productId: selectedProductId || null,
+          },
+          {
+            timeoutMs: IMAGE_SEARCH_REQUEST_TIMEOUT_MS,
+            maxRetries: 1,
+            onRetry: () => {
+              setRetryNotice(`جاري إعادة المحاولة (${PLATFORM_LABELS_AR[platformKey]})...`);
+            },
+          }
+        );
+        const durationMs = res.timingMs ?? res.timings?.[`${platformKey}Ms` as const] ?? (Date.now() - start);
+        setStageTimings((prev) => ({ ...prev, [`${platformKey}Ms`]: durationMs }));
+
+        const platformResult: PlatformSearchResult =
+          res.success && res.result
+            ? res.result
+            : res.success && res.platforms?.[platformKey]
+            ? res.platforms[platformKey]
+            : {
+                platform: platformKey,
+                status: 'error',
+                message: PLATFORM_DELAYED_TEXT,
+                errorDetail: res.error || PLATFORM_ERROR_TEXT,
+                items: [],
+                lowestPrice: null,
+                lowestSeller: null,
+              };
+
+        nextPlatforms[platformKey] = platformResult;
+        console.info(
+          `[image-competitor-search] UI platform=${platformKey} status=${platformResult.status} count=${platformResult.items.length} durationMs=${durationMs}${
+            platformResult.errorDetail ? ` reason="${platformResult.errorDetail}"` : ''
+          }`
+        );
+
+        setPlatforms({ ...nextPlatforms });
+        setOverallLowest(computeOverallLowest(nextPlatforms));
+      } catch (err: any) {
+        const durationMs = Date.now() - start;
+        const reason = String(err?.message || PLATFORM_ERROR_TEXT);
+        setStageTimings((prev) => ({ ...prev, [`${platformKey}Ms`]: durationMs }));
+        nextPlatforms[platformKey] = {
+          platform: platformKey,
+          status: 'error',
+          message: PLATFORM_DELAYED_TEXT,
+          errorDetail: reason,
+          items: [],
+          lowestPrice: null,
+          lowestSeller: null,
+        };
+        console.warn(
+          `[image-competitor-search] UI platform=${platformKey} status=error durationMs=${durationMs} reason="${reason}"`
+        );
+        setPlatforms({ ...nextPlatforms });
+        setOverallLowest(computeOverallLowest(nextPlatforms));
+      } finally {
+        setPlatformLoading((prev) => ({ ...prev, [platformKey]: false }));
+      }
+    });
+
+    await Promise.allSettled(tasks);
+    return nextPlatforms;
+  };
+
   const runSearchByImage = async () => {
+    if (isRequestInFlightRef.current) {
+      console.info('[image-competitor-search] ignored duplicate click while request is in flight');
+      return;
+    }
     if (!imageDataUrl) {
       setUploadError('يرجى رفع صورة منتج أولًا.');
       return;
@@ -281,59 +423,73 @@ export default function ImageCompetitorSearchPage({
       return;
     }
 
+    isRequestInFlightRef.current = true;
     setPhaseError(null);
+    setRetryNotice(null);
     setSavedSearchId(null);
     setAddedKeys(new Set());
+    setStageTimings({});
 
-    // Step 1: Analyze image ("جاري تحليل الصورة")
-    setPhase('analyzing');
-    const analyzeRes = await invokeImageCompetitorApi({
-      action: 'analyze',
-      imageDataUrl,
-      traderId: selectedTraderId || null,
-      productId: selectedProductId || null,
-    });
+    try {
+      // Step 1: Analyze image with Gemini (independent >=120s timeout + 1 auto-retry on abort/timeout)
+      setPhase('analyzing');
+      const analyzeStart = Date.now();
+      const analyzeRes = await invokeImageCompetitorApi(
+        {
+          action: 'analyze',
+          imageDataUrl,
+          traderId: selectedTraderId || null,
+          productId: selectedProductId || null,
+        },
+        {
+          timeoutMs: IMAGE_SEARCH_REQUEST_TIMEOUT_MS,
+          maxRetries: 1,
+          onRetry: () => {
+            setRetryNotice('جاري إعادة المحاولة لتحليل الصورة...');
+          },
+        }
+      );
+      const analyzeDuration = analyzeRes.timingMs ?? analyzeRes.timings?.analyzeMs ?? (Date.now() - analyzeStart);
+      setStageTimings({ analyzeMs: analyzeDuration });
+      console.info(
+        `[image-competitor-search] UI stage=analyze status=${analyzeRes.success ? 'ok' : 'error'} durationMs=${analyzeDuration}${
+          analyzeRes.error ? ` reason="${analyzeRes.error}"` : ''
+        }`
+      );
+      setRetryNotice(null);
 
-    if (!analyzeRes.success || !analyzeRes.recognizedProduct) {
-      setPhase('error');
-      setPhaseError(analyzeRes.error || 'تعذر تحليل الصورة حاليًا. حاول بصورة أوضح.');
-      return;
-    }
+      if (!analyzeRes.success || !analyzeRes.recognizedProduct) {
+        setPhase('error');
+        setPhaseError(analyzeRes.error || 'تعذر تحليل الصورة حاليًا. حاول بصورة أوضح.');
+        return;
+      }
 
-    const recognized = analyzeRes.recognizedProduct;
-    const extractedKeywords = analyzeRes.keywords || recognized.keywords || [];
-    setRecognizedProduct(recognized);
-    setKeywords(extractedKeywords);
-    setPhase('recognized');
+      const recognized = analyzeRes.recognizedProduct;
+      const extractedKeywords = analyzeRes.keywords || recognized.keywords || [];
+      setRecognizedProduct(recognized);
+      setKeywords(extractedKeywords);
+      setPhase('recognized');
 
-    // Step 2: Search across Amazon Egypt, Noon Egypt & Jumia Egypt
-    setPhase('searching');
-    const searchRes = await invokeImageCompetitorApi({
-      action: 'search_keywords',
-      recognizedProduct: recognized,
-      keywords: extractedKeywords,
-      traderId: selectedTraderId || null,
-      productId: selectedProductId || null,
-    });
+      // Step 2: Search Amazon, Noon & Jumia in parallel with independent timeouts & errors
+      await runParallelPlatformSearches(recognized, extractedKeywords);
+      setRetryNotice(null);
+      setPhase('done');
 
-    if (!searchRes.success || !searchRes.platforms) {
-      setPhase('error');
-      setPhaseError(searchRes.error || 'تعذر جلب نتائج البحث من المنصات حاليًا.');
-      return;
-    }
-
-    setPlatforms(searchRes.platforms);
-    setOverallLowest(searchRes.overallLowest || null);
-    setSavedSearchId(searchRes.searchId || null);
-    setPhase('done');
-
-    if (user?.uid) {
-      incrementLocalImageSearchCount(user.uid);
-      setUsedSearchesCount((c) => c + 1);
+      if (user?.uid) {
+        incrementLocalImageSearchCount(user.uid);
+        setUsedSearchesCount((c) => c + 1);
+      }
+    } finally {
+      isRequestInFlightRef.current = false;
+      setRetryNotice(null);
     }
   };
 
   const runSearchByEditedKeywords = async () => {
+    if (isRequestInFlightRef.current) {
+      console.info('[image-competitor-search] ignored duplicate keyword search click while request is in flight');
+      return;
+    }
     const cleanKeywords = keywords.map((k) => k.trim()).filter(Boolean);
     if (cleanKeywords.length === 0) {
       setPhaseError('أضف كلمة بحث واحدة على الأقل قبل إعادة البحث.');
@@ -344,14 +500,14 @@ export default function ImageCompetitorSearchPage({
       return;
     }
 
+    isRequestInFlightRef.current = true;
     setPhaseError(null);
+    setRetryNotice(null);
     setSavedSearchId(null);
     setAddedKeys(new Set());
-    setPhase('searching');
 
-    const searchRes = await invokeImageCompetitorApi({
-      action: 'search_keywords',
-      recognizedProduct: recognizedProduct || {
+    try {
+      const targetProduct: RecognizedProduct = recognizedProduct || {
         productNameAr: cleanKeywords.join(' '),
         productNameEn: '',
         brand: '',
@@ -361,25 +517,19 @@ export default function ImageCompetitorSearchPage({
         sizeOrCapacity: '',
         material: '',
         keywords: cleanKeywords,
-      },
-      keywords: cleanKeywords,
-      traderId: selectedTraderId || null,
-      productId: selectedProductId || null,
-    });
+      };
 
-    if (!searchRes.success || !searchRes.platforms) {
-      setPhase('error');
-      setPhaseError(searchRes.error || 'تعذر إعادة البحث حاليًا.');
-      return;
-    }
+      await runParallelPlatformSearches(targetProduct, cleanKeywords);
+      setRetryNotice(null);
+      setPhase('done');
 
-    setPlatforms(searchRes.platforms);
-    setOverallLowest(searchRes.overallLowest || null);
-    setPhase('done');
-
-    if (user?.uid) {
-      incrementLocalImageSearchCount(user.uid);
-      setUsedSearchesCount((c) => c + 1);
+      if (user?.uid) {
+        incrementLocalImageSearchCount(user.uid);
+        setUsedSearchesCount((c) => c + 1);
+      }
+    } finally {
+      isRequestInFlightRef.current = false;
+      setRetryNotice(null);
     }
   };
 
@@ -633,12 +783,22 @@ export default function ImageCompetitorSearchPage({
 
               <button
                 type="button"
-                disabled={!imageDataUrl || !quota.allowed || phase === 'analyzing' || phase === 'searching' || phase === 'compressing'}
+                disabled={!imageDataUrl || !quota.allowed || phase === 'analyzing' || phase === 'recognized' || phase === 'searching' || phase === 'compressing'}
                 onClick={runSearchByImage}
                 className="flex-1 sm:flex-none px-7 py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 font-black text-sm md:text-base flex items-center justify-center gap-2.5 cursor-pointer disabled:cursor-not-allowed transition shadow-lg shadow-amber-500/20"
               >
-                <Search className="w-5 h-5" />
-                <span>ابحث عن المنافسين</span>
+                {phase === 'analyzing' || phase === 'recognized' || phase === 'searching' ? (
+                  <RefreshCw className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Search className="w-5 h-5" />
+                )}
+                <span>
+                  {phase === 'analyzing'
+                    ? 'جاري تحليل الصورة...'
+                    : phase === 'searching' || phase === 'recognized'
+                    ? 'جاري البحث في المنصات...'
+                    : 'ابحث عن المنافسين'}
+                </span>
               </button>
             </div>
           </div>
@@ -756,6 +916,16 @@ export default function ImageCompetitorSearchPage({
                 )}
               </div>
 
+              {retryNotice && (
+                <div
+                  data-testid="image-search-retry-notice"
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-200 text-xs font-bold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>{retryNotice}</span>
+                </div>
+              )}
+
               {(phase === 'analyzing' || phase === 'recognized' || phase === 'searching' || phase === 'done') && (
                 <div className="grid grid-cols-3 gap-2 text-[11px] font-bold">
                   <div
@@ -766,6 +936,11 @@ export default function ImageCompetitorSearchPage({
                     }`}
                   >
                     1. تحليل الصورة
+                    {typeof stageTimings.analyzeMs === 'number' && (
+                      <div className="text-[10px] opacity-80 font-mono mt-0.5">
+                        {(stageTimings.analyzeMs / 1000).toFixed(1)}s
+                      </div>
+                    )}
                   </div>
                   <div
                     className={`px-2.5 py-2 rounded-xl border text-center ${
@@ -789,6 +964,34 @@ export default function ImageCompetitorSearchPage({
                   >
                     3. البحث بالمنصات
                   </div>
+                </div>
+              )}
+
+              {(typeof stageTimings.amazonMs === 'number' ||
+                typeof stageTimings.noonMs === 'number' ||
+                typeof stageTimings.jumiaMs === 'number' ||
+                phase === 'searching') && (
+                <div className="grid grid-cols-3 gap-2 text-[10px] font-bold">
+                  {PLATFORM_ORDER.map((pk) => {
+                    const ms = stageTimings[`${pk}Ms` as const];
+                    const loading = platformLoading[pk];
+                    const status = platforms?.[pk]?.status;
+                    return (
+                      <div
+                        key={pk}
+                        className={`px-2 py-1.5 rounded-lg border text-center font-mono ${
+                          loading
+                            ? 'bg-sky-500/10 border-sky-500/30 text-sky-300'
+                            : status === 'error'
+                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {PLATFORM_LABELS_AR[pk]}:{' '}
+                        {loading ? '...' : typeof ms === 'number' ? `${(ms / 1000).toFixed(1)}s` : '—'}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1043,8 +1246,12 @@ export default function ImageCompetitorSearchPage({
         </div>
       )}
 
-      {/* Global Empty State */}
-      {platforms && allSucceededEmpty && (
+      {/* Global Empty State (only after all parallel platform searches finish) */}
+      {platforms &&
+        allSucceededEmpty &&
+        !platformLoading.amazon &&
+        !platformLoading.noon &&
+        !platformLoading.jumia && (
         <div
           data-testid="image-search-empty-state"
           className="bg-slate-900/70 border border-slate-800 rounded-3xl p-10 text-center space-y-2"
@@ -1055,7 +1262,11 @@ export default function ImageCompetitorSearchPage({
       )}
 
       {/* 3 Separate Platform Sections */}
-      {platforms && !allSucceededEmpty && (
+      {platforms &&
+        (!allSucceededEmpty ||
+          platformLoading.amazon ||
+          platformLoading.noon ||
+          platformLoading.jumia) && (
         <div className="space-y-8">
           {visiblePlatforms.map((platformKey) => {
             const section = platforms[platformKey];
@@ -1096,14 +1307,19 @@ export default function ImageCompetitorSearchPage({
                 </div>
 
                 <div className="p-5">
-                  {section.status === 'error' ? (
+                  {platformLoading[platformKey] ? (
+                    <div className="flex items-center justify-center gap-2 py-8 text-xs font-bold text-sky-300">
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>جاري البحث في {PLATFORM_LABELS_AR[platformKey]}...</span>
+                    </div>
+                  ) : section.status === 'error' ? (
                     <div
                       data-testid={`platform-error-${platformKey}`}
                       className="flex flex-col items-center justify-center text-center py-8 gap-2 bg-rose-950/20 border border-rose-500/20 rounded-2xl px-4"
                     >
                       <AlertCircle className="w-7 h-7 text-rose-400" />
                       <p className="text-sm font-black text-rose-200">
-                        {section.message || PLATFORM_ERROR_TEXT}
+                        {section.message || PLATFORM_DELAYED_TEXT}
                       </p>
                       {section.errorDetail && (
                         <p className="text-[11px] text-slate-400 max-w-xl" dir="ltr">

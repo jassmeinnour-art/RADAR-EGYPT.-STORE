@@ -8631,6 +8631,54 @@ const IMAGE_SEARCH_ALLOWED_HOSTS = new Set([
   'www.jumia.com.eg',
 ]);
 const AMAZON_EG_MARKETPLACE_ID_IMG = 'A2VIGQ35RCS4UG';
+const IMG_SEARCH_GEMINI_TIMEOUT_MS = 90_000;
+const IMG_SEARCH_AMAZON_CATALOG_TIMEOUT_MS = 25_000;
+const IMG_SEARCH_AMAZON_PRICING_TIMEOUT_MS = 15_000;
+const IMG_SEARCH_NOON_TIMEOUT_MS = 20_000;
+const IMG_SEARCH_JUMIA_TIMEOUT_MS = 20_000;
+
+function formatImgSearchStageError(err: unknown, stage: string, timeoutMs?: number): string {
+  const name = String((err as any)?.name || '');
+  const raw = String((err as any)?.message || err || '').trim();
+  const isAbort =
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    /signal has been aborted|aborted|timed?\s*out/i.test(raw);
+  if (isAbort) {
+    const secs = timeoutMs ? Math.round(timeoutMs / 1000) : null;
+    return secs
+      ? `انتهت مهلة ${stage} (${secs} ثانية): ${raw || 'aborted'}`
+      : `تم إلغاء ${stage}: ${raw || 'aborted'}`;
+  }
+  return raw || `خطأ في ${stage}`;
+}
+
+async function fetchImgSearchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  stageLabel: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    const reason = new Error(`انتهت مهلة ${stageLabel} بعد ${Math.round(timeoutMs / 1000)} ثانية`);
+    reason.name = 'TimeoutError';
+    console.warn(`[image-competitor-search] timeout stage="${stageLabel}" timeoutMs=${timeoutMs}`);
+    controller.abort(reason);
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err: any) {
+    const wrapped: any = new Error(formatImgSearchStageError(err, stageLabel, timeoutMs));
+    wrapped.name = err?.name || 'FetchError';
+    if (/signal has been aborted|aborted|timed?\s*out|انتهت مهلة/i.test(wrapped.message)) {
+      wrapped.code = 'TIMEOUT_OR_ABORTED';
+    }
+    throw wrapped;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function validateSafeOutboundUrl(rawUrl: string): URL | null {
   try {
@@ -8827,7 +8875,7 @@ async function analyzeProductImageServer(base64: string, mimeType: string) {
         },
       },
     } as any,
-    { timeout: 30000 }
+    { timeout: IMG_SEARCH_GEMINI_TIMEOUT_MS }
   );
 
   const rawText = extractInteractionTextOutput(interaction);
@@ -8934,14 +8982,18 @@ async function searchAmazonEgyptByKeywordsServer(
       throw new Error('Invalid Amazon SP-API URL');
     }
 
-    const res = await fetch(catalogUrl.toString(), {
-      method: 'GET',
-      headers: {
-        'x-amz-access-token': accessToken,
-        Accept: 'application/json',
+    const res = await fetchImgSearchWithTimeout(
+      catalogUrl.toString(),
+      {
+        method: 'GET',
+        headers: {
+          'x-amz-access-token': accessToken,
+          Accept: 'application/json',
+        },
       },
-      signal: AbortSignal.timeout(15000),
-    });
+      IMG_SEARCH_AMAZON_CATALOG_TIMEOUT_MS,
+      'بحث Amazon SP-API Catalog'
+    );
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -8967,14 +9019,18 @@ async function searchAmazonEgyptByKeywordsServer(
           `https://sellingpartnerapi-eu.amazon.com/products/pricing/v0/price?MarketplaceId=${AMAZON_EG_MARKETPLACE_ID_IMG}&ItemType=Asin&Asins=${encodeURIComponent(asins.join(','))}`
         );
         if (pricingUrl) {
-          const pRes = await fetch(pricingUrl.toString(), {
-            method: 'GET',
-            headers: {
-              'x-amz-access-token': accessToken,
-              Accept: 'application/json',
+          const pRes = await fetchImgSearchWithTimeout(
+            pricingUrl.toString(),
+            {
+              method: 'GET',
+              headers: {
+                'x-amz-access-token': accessToken,
+                Accept: 'application/json',
+              },
             },
-            signal: AbortSignal.timeout(10000),
-          });
+            IMG_SEARCH_AMAZON_PRICING_TIMEOUT_MS,
+            'أسعار Amazon SP-API Pricing'
+          );
           if (pRes.ok) {
             const pData: any = await pRes.json();
             const payloads: any[] = Array.isArray(pData?.payload) ? pData.payload : [];
@@ -9067,17 +9123,21 @@ async function searchNoonEgyptByKeywordsServer(
     );
     if (!safeUrl) throw new Error('Invalid Noon URL');
 
-    const res = await fetch(safeUrl.toString(), {
-      method: 'GET',
-      headers: {
-        ...SCRAPE_BROWSER_HEADERS,
-        Accept: 'application/json, text/plain, */*',
-        'x-locale': 'ar-eg',
-        'x-country': 'eg',
-        Referer: 'https://www.noon.com/egypt-ar/',
+    const res = await fetchImgSearchWithTimeout(
+      safeUrl.toString(),
+      {
+        method: 'GET',
+        headers: {
+          ...SCRAPE_BROWSER_HEADERS,
+          Accept: 'application/json, text/plain, */*',
+          'x-locale': 'ar-eg',
+          'x-country': 'eg',
+          Referer: 'https://www.noon.com/egypt-ar/',
+        },
       },
-      signal: AbortSignal.timeout(12000),
-    });
+      IMG_SEARCH_NOON_TIMEOUT_MS,
+      'بحث Noon Egypt'
+    );
 
     if (!res.ok) {
       return {
@@ -9166,11 +9226,15 @@ async function searchJumiaEgyptByKeywordsServer(
     );
     if (!safeUrl) throw new Error('Invalid Jumia URL');
 
-    const res = await fetch(safeUrl.toString(), {
-      method: 'GET',
-      headers: SCRAPE_BROWSER_HEADERS,
-      signal: AbortSignal.timeout(12000),
-    });
+    const res = await fetchImgSearchWithTimeout(
+      safeUrl.toString(),
+      {
+        method: 'GET',
+        headers: SCRAPE_BROWSER_HEADERS,
+      },
+      IMG_SEARCH_JUMIA_TIMEOUT_MS,
+      'بحث Jumia Egypt'
+    );
 
     if (!res.ok) {
       return {
@@ -9302,7 +9366,13 @@ app.post('/api/image-competitor-search', async (req, res) => {
             : [],
     };
 
-    if (action !== 'search_keywords') {
+    const requestedPlatform = String(body.platform || '').trim().toLowerCase();
+    const isSinglePlatform =
+      (action === 'search_platform' || action === 'search_keywords') &&
+      (requestedPlatform === 'amazon' || requestedPlatform === 'noon' || requestedPlatform === 'jumia');
+
+    let analyzeMs: number | undefined;
+    if (action !== 'search_keywords' && action !== 'search_platform') {
       if (!imageDataUrl) {
         return res.status(400).json({ success: false, error: 'يرجى رفع صورة منتج صالحة.' });
       }
@@ -9320,7 +9390,30 @@ app.post('/api/image-competitor-search', async (req, res) => {
         });
       }
 
-      recognizedProduct = await analyzeProductImageServer(parsed.base64, parsed.mimeType);
+      const analyzeStart = Date.now();
+      try {
+        recognizedProduct = await analyzeProductImageServer(parsed.base64, parsed.mimeType);
+      } catch (analyzeErr: any) {
+        const failMs = Date.now() - analyzeStart;
+        const formatted = formatImgSearchStageError(
+          analyzeErr,
+          'تحليل الصورة بـ Gemini',
+          IMG_SEARCH_GEMINI_TIMEOUT_MS
+        );
+        console.warn(`[image-competitor-search] stage=analyze status=error durationMs=${failMs} error="${formatted}"`);
+        const wrapped: any = new Error(formatted);
+        wrapped.code =
+          analyzeErr?.code ||
+          (/signal has been aborted|aborted|timed?\s*out|انتهت مهلة/i.test(formatted)
+            ? 'TIMEOUT_OR_ABORTED'
+            : undefined);
+        throw wrapped;
+      }
+      analyzeMs = Date.now() - analyzeStart;
+      console.log(
+        `[image-competitor-search] stage=analyze status=ok durationMs=${analyzeMs} keywords=${recognizedProduct.keywords.length}`
+      );
+
       if (incomingKeywords.length > 0) {
         recognizedProduct.keywords = incomingKeywords;
       }
@@ -9331,6 +9424,8 @@ app.post('/api/image-competitor-search', async (req, res) => {
           step: 'recognized',
           recognizedProduct,
           keywords: recognizedProduct.keywords,
+          timingMs: analyzeMs,
+          timings: { analyzeMs },
         });
       }
     }
@@ -9345,11 +9440,80 @@ app.post('/api/image-competitor-search', async (req, res) => {
       });
     }
 
-    const [amazonRes, noonRes, jumiaRes] = await Promise.all([
-      searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId),
-      searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords),
-      searchJumiaEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords),
+    const runTimedPlatformServer = async (
+      key: 'amazon' | 'noon' | 'jumia',
+      fn: () => Promise<any>
+    ): Promise<{ result: any; durationMs: number }> => {
+      const start = Date.now();
+      try {
+        const pResult = await fn();
+        const durationMs = Date.now() - start;
+        console.log(
+          `[image-competitor-search] stage=${key} status=${pResult.status} count=${pResult.items.length} durationMs=${durationMs}${
+            pResult.errorDetail ? ` error="${pResult.errorDetail}"` : ''
+          }`
+        );
+        return { result: pResult, durationMs };
+      } catch (pErr: any) {
+        const durationMs = Date.now() - start;
+        const detail = formatImgSearchStageError(pErr, key);
+        console.warn(`[image-competitor-search] stage=${key} status=error durationMs=${durationMs} error="${detail}"`);
+        return {
+          durationMs,
+          result: {
+            platform: key,
+            status: 'error',
+            message: IMAGE_SEARCH_PLATFORM_ERROR,
+            errorDetail: detail,
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          },
+        };
+      }
+    };
+
+    if (isSinglePlatform) {
+      const platformKey = requestedPlatform as 'amazon' | 'noon' | 'jumia';
+      const runner =
+        platformKey === 'amazon'
+          ? () => searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId)
+          : platformKey === 'noon'
+            ? () => searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)
+            : () => searchJumiaEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords);
+      const { result, durationMs } = await runTimedPlatformServer(platformKey, runner);
+      return res.json({
+        success: true,
+        platform: platformKey,
+        result,
+        queriesUsed: queries,
+        timingMs: durationMs,
+        timings: { [`${platformKey}Ms`]: durationMs },
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    const [amazonTimed, noonTimed, jumiaTimed] = await Promise.all([
+      runTimedPlatformServer('amazon', () =>
+        searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId)
+      ),
+      runTimedPlatformServer('noon', () =>
+        searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)
+      ),
+      runTimedPlatformServer('jumia', () =>
+        searchJumiaEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)
+      ),
     ]);
+
+    const amazonRes = amazonTimed.result;
+    const noonRes = noonTimed.result;
+    const jumiaRes = jumiaTimed.result;
+    const stageTimings = {
+      ...(typeof analyzeMs === 'number' ? { analyzeMs } : {}),
+      amazonMs: amazonTimed.durationMs,
+      noonMs: noonTimed.durationMs,
+      jumiaMs: jumiaTimed.durationMs,
+    };
 
     const platforms = {
       amazon: amazonRes,
@@ -9382,6 +9546,7 @@ app.post('/api/image-competitor-search', async (req, res) => {
       platforms,
       overallLowest,
       totalResults: allItems.length,
+      timings: stageTimings,
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {

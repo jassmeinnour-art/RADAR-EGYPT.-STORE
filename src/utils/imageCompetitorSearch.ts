@@ -58,10 +58,19 @@ export interface PlatformSearchResult {
   lowestSeller: string | null;
 }
 
+export interface ImageCompetitorSearchTimings {
+  analyzeMs?: number;
+  amazonMs?: number;
+  noonMs?: number;
+  jumiaMs?: number;
+}
+
 export interface ImageCompetitorSearchResponse {
   success: boolean;
   searchId?: string | null;
   step?: 'recognized';
+  platform?: CompetitorPlatform;
+  result?: PlatformSearchResult;
   recognizedProduct?: RecognizedProduct;
   keywords?: string[];
   queriesUsed?: string[];
@@ -74,6 +83,8 @@ export interface ImageCompetitorSearchResponse {
     product_url: string;
   } | null;
   totalResults?: number;
+  timingMs?: number;
+  timings?: ImageCompetitorSearchTimings;
   timestamp?: string;
   error?: string;
   code?: string;
@@ -128,8 +139,19 @@ export const PLATFORM_LABELS_AR: Record<CompetitorPlatform, string> = {
   jumia: 'جوميا مصر',
 };
 export const PLATFORM_ERROR_TEXT = 'تعذر جلب نتائج من المنصة حاليًا';
+export const PLATFORM_DELAYED_TEXT = 'تعذر جلب نتائجها حاليًا';
 export const EMPTY_RESULTS_TEXT =
   'لم يتم العثور على منافسين مطابقين، عدّل كلمات البحث وحاول مرة أخرى';
+export const IMAGE_SEARCH_REQUEST_TIMEOUT_MS = 120_000; // Minimum 120 seconds client timeout
+
+export function isAbortOrTimeoutError(input?: unknown): boolean {
+  const str = String(
+    typeof input === 'string'
+      ? input
+      : `${(input as any)?.name || ''} ${(input as any)?.code || ''} ${(input as any)?.message || ''} ${(input as any)?.error || ''}`
+  );
+  return /signal has been aborted|abort(?:ed|error)?|time[d\s_-]*out|etimedout|انتهت مهلة|تم إلغاء/i.test(str);
+}
 
 const LOCAL_QUOTA_PREFIX = 'radar_img_search_count_';
 
@@ -414,19 +436,32 @@ async function extractEdgeFunctionError(error: any): Promise<{
   };
 }
 
-export async function invokeImageCompetitorApi(payload: {
-  action: 'analyze' | 'search' | 'search_keywords';
-  imageDataUrl?: string;
-  recognizedProduct?: Partial<RecognizedProduct>;
-  keywords?: string[];
-  traderId?: string | null;
-  productId?: string | null;
-  persist?: boolean;
-}): Promise<ImageCompetitorSearchResponse> {
+export interface InvokeImageCompetitorApiOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  onRetry?: (info: { attempt: number; stage: string; reason: string }) => void;
+}
+
+async function invokeImageCompetitorApiOnce(
+  payload: {
+    action: 'analyze' | 'search' | 'search_keywords' | 'search_platform';
+    platform?: CompetitorPlatform;
+    imageDataUrl?: string;
+    recognizedProduct?: Partial<RecognizedProduct>;
+    keywords?: string[];
+    traderId?: string | null;
+    productId?: string | null;
+    persist?: boolean;
+  },
+  timeoutMs: number
+): Promise<ImageCompetitorSearchResponse> {
+  const stageLabel = payload.platform ? `${payload.action}:${payload.platform}` : payload.action;
+  const startedAt = Date.now();
   let edgeFailureNote = '';
 
   // 1. Primary path: Supabase Edge Function `image-competitor-search` (POST JSON Base64)
   if (isSupabaseConfigured && supabaseClient) {
+    let edgeTimer: ReturnType<typeof setTimeout> | null = null;
     try {
       const cfg = typeof getSupabaseSyncConfig === 'function' ? getSupabaseSyncConfig() : { url: '', anonKey: '', accessToken: null };
       const session = await getActiveSupabaseSession(1200).catch(() => null);
@@ -439,7 +474,7 @@ export async function invokeImageCompetitorApi(payload: {
         edgeHeaders.Authorization = `Bearer ${bearerToken}`;
       }
 
-      const { data, error } = await supabaseClient.functions.invoke(
+      const invokePromise = supabaseClient.functions.invoke(
         'image-competitor-search',
         {
           method: 'POST',
@@ -448,8 +483,30 @@ export async function invokeImageCompetitorApi(payload: {
         }
       );
 
+      // Independent timeout (>= 120s default); never tied to React render or loading state
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        edgeTimer = setTimeout(() => {
+          const timeoutErr: any = new Error(
+            `انتهت مهلة الطلب (${Math.round(timeoutMs / 1000)} ثانية) في مرحلة ${stageLabel}`
+          );
+          timeoutErr.name = 'TimeoutError';
+          timeoutErr.code = 'TIMEOUT_OR_ABORTED';
+          reject(timeoutErr);
+        }, timeoutMs);
+      });
+
+      const { data, error } = (await Promise.race([invokePromise, timeoutPromise])) as {
+        data: any;
+        error: any;
+      };
+
       if (!error && data && typeof data === 'object') {
-        return data as ImageCompetitorSearchResponse;
+        const elapsed = Date.now() - startedAt;
+        console.info(`[image-competitor-search] stage=${stageLabel} via=edge status=ok durationMs=${elapsed}`);
+        return {
+          ...(data as ImageCompetitorSearchResponse),
+          timingMs: (data as any)?.timingMs ?? elapsed,
+        };
       }
 
       if (data && (data.code === 'TRIAL_EXPIRED' || data.code === 'TRIAL_LIMIT_REACHED')) {
@@ -458,11 +515,22 @@ export async function invokeImageCompetitorApi(payload: {
 
       if (error) {
         const details = await extractEdgeFunctionError(error);
+        const elapsed = Date.now() - startedAt;
+        console.warn(
+          `[image-competitor-search] stage=${stageLabel} via=edge status=${details.status ?? 'err'} durationMs=${elapsed} reason="${details.message}"`
+        );
         // Surface real Edge Function responses (400/401/403/422/429/500) directly
         if (!details.shouldFallbackToServerApi) {
           return {
             success: false,
-            code: details.code || (details.status ? `EDGE_HTTP_${details.status}` : 'EDGE_ERROR'),
+            code:
+              details.code ||
+              (isAbortOrTimeoutError(details.message)
+                ? 'TIMEOUT_OR_ABORTED'
+                : details.status
+                  ? `EDGE_HTTP_${details.status}`
+                  : 'EDGE_ERROR'),
+            timingMs: elapsed,
             error: `خطأ من دالة البحث بالصورة (image-competitor-search${
               details.status ? ` — HTTP ${details.status}` : ''
             }): ${details.message}`,
@@ -473,7 +541,22 @@ export async function invokeImageCompetitorApi(payload: {
         }${details.message})`;
       }
     } catch (err: any) {
-      edgeFailureNote = `تعذر الاتصال بـ Supabase Edge Function (${err?.message || 'network error'})`;
+      const elapsed = Date.now() - startedAt;
+      const errMsg = String(err?.message || 'network error');
+      console.warn(
+        `[image-competitor-search] stage=${stageLabel} via=edge exception durationMs=${elapsed} reason="${errMsg}"`
+      );
+      if (isAbortOrTimeoutError(err)) {
+        return {
+          success: false,
+          code: 'TIMEOUT_OR_ABORTED',
+          timingMs: elapsed,
+          error: `خطأ من دالة البحث بالصورة (image-competitor-search): ${errMsg}`,
+        };
+      }
+      edgeFailureNote = `تعذر الاتصال بـ Supabase Edge Function (${errMsg})`;
+    } finally {
+      if (edgeTimer) clearTimeout(edgeTimer);
     }
   }
 
@@ -490,13 +573,24 @@ export async function invokeImageCompetitorApi(payload: {
     // proceed without bearer header when local preview session is active
   }
 
+  // Local request-scoped AbortController with >= 120s timeout (never tied to React lifecycle)
+  const controller = new AbortController();
+  const apiTimer = setTimeout(() => {
+    const reason = new Error(`انتهت مهلة الاتصال بالخادم بعد ${Math.round(timeoutMs / 1000)} ثانية (${stageLabel})`);
+    reason.name = 'TimeoutError';
+    console.warn(`[image-competitor-search] client-timeout stage=${stageLabel} timeoutMs=${timeoutMs}`);
+    controller.abort(reason);
+  }, timeoutMs);
+
   try {
     const resp = await fetch('/api/image-competitor-search', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
 
+    const elapsed = Date.now() - startedAt;
     const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
     const isJson = contentType.includes('application/json');
     const json = (
@@ -504,6 +598,9 @@ export async function invokeImageCompetitorApi(payload: {
     ) as ImageCompetitorSearchResponse;
 
     if (!resp.ok && !json.success) {
+      console.warn(
+        `[image-competitor-search] stage=${stageLabel} via=api status=${resp.status} durationMs=${elapsed} reason="${json.error || ''}"`
+      );
       if (resp.status === 405) {
         const detail = edgeFailureNote
           ? `${edgeFailureNote}. كما أن المسار البديل /api/image-competitor-search غير مفعّل للاستقبال بطريقة POST على هذا الاستضافة (HTTP 405).`
@@ -511,6 +608,7 @@ export async function invokeImageCompetitorApi(payload: {
         return {
           success: false,
           code: 'HTTP_405',
+          timingMs: elapsed,
           error: detail,
         };
       }
@@ -521,20 +619,89 @@ export async function invokeImageCompetitorApi(payload: {
           : `فشل الاتصال بخدمة البحث بالصورة (HTTP ${resp.status}).`);
       return {
         success: false,
-        code: json.code || `HTTP_${resp.status}`,
+        code:
+          json.code ||
+          (isAbortOrTimeoutError(fallbackError) ? 'TIMEOUT_OR_ABORTED' : `HTTP_${resp.status}`),
+        timingMs: elapsed,
         error: fallbackError,
       };
     }
-    return json;
+
+    console.info(`[image-competitor-search] stage=${stageLabel} via=api status=ok durationMs=${elapsed}`);
+    return {
+      ...json,
+      timingMs: json.timingMs ?? elapsed,
+    };
   } catch (err: any) {
+    const elapsed = Date.now() - startedAt;
+    const isTimeout = isAbortOrTimeoutError(err);
+    const reasonText = String(controller.signal.reason?.message || err?.message || 'خطأ شبكة');
+    console.warn(
+      `[image-competitor-search] stage=${stageLabel} via=api ${isTimeout ? 'aborted/timeout' : 'network-error'} durationMs=${elapsed} reason="${reasonText}"`
+    );
     return {
       success: false,
-      code: 'NETWORK_ERROR',
+      code: isTimeout ? 'TIMEOUT_OR_ABORTED' : 'NETWORK_ERROR',
+      timingMs: elapsed,
       error: edgeFailureNote
-        ? `${edgeFailureNote} — وتعذر الاتصال بالمسار البديل /api/image-competitor-search (${err?.message || 'خطأ شبكة'}).`
-        : `تعذر الاتصال بخدمة البحث بالصورة: ${err?.message || 'خطأ شبكة'}.`,
+        ? `${edgeFailureNote} — وتعذر الاتصال بالمسار البديل /api/image-competitor-search (${reasonText}).`
+        : `تعذر الاتصال بخدمة البحث بالصورة: ${reasonText}.`,
     };
+  } finally {
+    clearTimeout(apiTimer);
   }
+}
+
+export async function invokeImageCompetitorApi(
+  payload: {
+    action: 'analyze' | 'search' | 'search_keywords' | 'search_platform';
+    platform?: CompetitorPlatform;
+    imageDataUrl?: string;
+    recognizedProduct?: Partial<RecognizedProduct>;
+    keywords?: string[];
+    traderId?: string | null;
+    productId?: string | null;
+    persist?: boolean;
+  },
+  options?: InvokeImageCompetitorApiOptions
+): Promise<ImageCompetitorSearchResponse> {
+  const timeoutMs = Math.max(
+    IMAGE_SEARCH_REQUEST_TIMEOUT_MS,
+    options?.timeoutMs ?? IMAGE_SEARCH_REQUEST_TIMEOUT_MS
+  );
+  const maxRetries = options?.maxRetries ?? 1;
+  const stageLabel = payload.platform ? `${payload.action}:${payload.platform}` : payload.action;
+
+  let lastResponse: ImageCompetitorSearchResponse = {
+    success: false,
+    error: 'تعذر الاتصال بخدمة البحث بالصورة.',
+  };
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (attempt > 0) {
+      const reason = String(lastResponse.error || lastResponse.code || 'aborted/timeout');
+      console.info(
+        `[image-competitor-search] auto-retry attempt=${attempt}/${maxRetries} stage=${stageLabel} reason="${reason}"`
+      );
+      options?.onRetry?.({ attempt, stage: stageLabel, reason });
+    }
+
+    lastResponse = await invokeImageCompetitorApiOnce(payload, timeoutMs);
+
+    if (lastResponse.success) {
+      return lastResponse;
+    }
+
+    const shouldRetry =
+      attempt < maxRetries &&
+      (lastResponse.code === 'TIMEOUT_OR_ABORTED' || isAbortOrTimeoutError(lastResponse.error));
+
+    if (!shouldRetry) {
+      return lastResponse;
+    }
+  }
+
+  return lastResponse;
 }
 
 export function filterAndSortItems(
