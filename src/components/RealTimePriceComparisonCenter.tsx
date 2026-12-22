@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { ProductData, MerchantOffer } from '../types';
-import { loadStoredLiveProducts, AUTHENTIC_AMAZON_EG_ASIN_SPECS_ARRAY } from '../services/livePlatformProductSync';
+import { loadStoredLiveProducts } from '../services/livePlatformProductSync';
 import { useAudioNotifications } from '../context/AudioNotificationContext';
 import PriceComparisonEngine from './PriceComparisonEngine';
 
@@ -70,17 +70,17 @@ export const RealTimePriceComparisonCenter: React.FC<RealTimePriceComparisonCent
   // Mode: 'comparison' (Live Multi-Merchant Matrix) vs 'csv_engine' (CSV Gap Tool)
   const [activeViewMode, setActiveViewMode] = useState<'comparison' | 'csv_engine'>('comparison');
 
-  // Products catalog
+  // Products catalog (real synced products only — never mock/fallback)
   const [products, setProducts] = useState<ProductData[]>(() => {
     try {
       const stored = loadStoredLiveProducts();
       if (Array.isArray(stored) && stored.length > 0) return stored;
     } catch {}
-    return AUTHENTIC_AMAZON_EG_ASIN_SPECS_ARRAY;
+    return [];
   });
 
   const [selectedProductId, setSelectedProductId] = useState<string>(() => {
-    return products[0]?.id || 'B09STSTEEL1';
+    return products[0]?.id || '';
   });
 
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -957,7 +957,11 @@ export const RealTimePriceComparisonCenter: React.FC<RealTimePriceComparisonCent
               ) : (
                 <div className="p-12 text-center bg-slate-900 rounded-3xl border border-slate-800 flex flex-col items-center justify-center gap-3 text-slate-400">
                   <Store className="w-12 h-12 text-slate-600" />
-                  <p className="text-xs">يرجى اختيار منتج من القائمة الجانبية لعرض مقارنة أسعاره بين المتاجر.</p>
+                  <p className="text-sm font-bold text-slate-200">
+                    {products.length === 0
+                      ? 'لا توجد منتجات بعد - اسحب من أمازون'
+                      : 'يرجى اختيار منتج من القائمة الجانبية لعرض مقارنة أسعاره بين المتاجر.'}
+                  </p>
                 </div>
               )}
             </div>

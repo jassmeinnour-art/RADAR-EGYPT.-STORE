@@ -18,7 +18,14 @@ import {
   AlertTriangle,
   Sparkles
 } from 'lucide-react';
-import { supabase, formatSupabaseError, Product, Trader, isDemoOrOrphanProduct } from '../lib/supabase';
+import {
+  supabase,
+  formatSupabaseError,
+  Product,
+  Trader,
+  isDemoOrOrphanProduct,
+  purgeFakeDemoProductsFromStorageAndDb,
+} from '../lib/supabase';
 import {
   isKhaledMohamedName,
   purgeKhaledMohamedFromLocalStorage,
@@ -595,6 +602,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
   }, [urlTraderId, urlPlatform, activeAccountKey, tradersCacheKey]);
 
   useEffect(() => {
+    void purgeFakeDemoProductsFromStorageAndDb(supabase);
     try {
       const raw = localStorage.getItem('radar_last_sync_stats');
       if (raw) setSyncStats(JSON.parse(raw));
@@ -1223,11 +1231,9 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onShowToast }) => {
                 ? fetchErrorMessage
                   ? `تعذر جلب المنتجات: ${fetchErrorMessage}`
                   : 'لا توجد بيانات'
-                : urlTraderId && urlTraderId !== 'all'
-                ? 'لا توجد منتجات لهذا التاجر'
-                : 'كتالوج المنتجات فارغ'
+                : 'لا توجد منتجات بعد - اسحب من أمازون'
             }
-            description="لم يتم إضافة أي منتجات لهذا التاجر بعد. يمكنك إضافة المنتجات يدوياً أو سحبها من رابط المتجر."
+            description="يتم عرض المنتجات الحقيقية المسحوبة من Amazon SP-API أو المستوردة من ملفات المتجر فقط."
             actionLabel={isFiltered ? 'مسح الفلتر وعرض الكل' : 'إضافة منتج جديد'}
             onActionClick={isFiltered ? handleClearAllFilters : () => { ensureTraderOptions(); setIsAddModalOpen(true); }}
           />

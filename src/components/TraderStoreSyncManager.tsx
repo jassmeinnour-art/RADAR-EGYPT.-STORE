@@ -23,7 +23,11 @@ import {
 } from 'lucide-react';
 import { RADAR_PULL_TO_REFRESH_EVENT } from './PullToRefresh';
 import { isMaintenanceModeActive, MAINTENANCE_MODE_BLOCK_MESSAGE } from '../utils/maintenanceMode';
-import { supabaseClient } from '../lib/supabase';
+import {
+  supabaseClient,
+  isDemoOrOrphanProduct,
+  purgeFakeDemoProductsFromStorageAndDb,
+} from '../lib/supabase';
 import { getAmazonSpApiSettings, getMarketerAuthHeaders } from '../utils/sellerCentralExcelImporter';
 import { SpApiDiagnosticTool } from './SpApiDiagnosticTool';
 import {
@@ -301,6 +305,7 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
       setTraders(loadedTraders);
 
       // Fetch products for all or selected
+      void purgeFakeDemoProductsFromStorageAndDb(supabaseClient);
       if (loadedTraders.length > 0) {
         const targetId = selectedTraderId === 'all' ? loadedTraders[0].id : selectedTraderId;
         const resProds = await fetch(`/api/traders/${targetId}/products`, {
@@ -308,7 +313,11 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
         });
         const dataProds = await resProds.json();
         if (dataProds.success && dataProds.products) {
-          setProducts(dataProds.products);
+          setProducts(
+            Array.isArray(dataProds.products)
+              ? dataProds.products.filter((p: any) => !isDemoOrOrphanProduct(p))
+              : []
+          );
         }
       }
     } catch (err) {
@@ -849,7 +858,13 @@ export const TraderStoreSyncManager: React.FC<TraderStoreSyncManagerProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 text-slate-200">
-              {filteredProducts.map((p) => (
+              {filteredProducts.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-slate-400 font-bold">
+                    لا توجد منتجات بعد - اسحب من أمازون
+                  </td>
+                </tr>
+              ) : filteredProducts.map((p) => (
                 <tr key={p.id} className="hover:bg-slate-800/40 transition">
                   
                   {/* Product & Image */}

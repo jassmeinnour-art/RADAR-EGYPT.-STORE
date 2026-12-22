@@ -48,6 +48,7 @@ import { FounderOpportunitiesPage } from './founder/FounderOpportunitiesPage';
 import { FounderPaymentsPage } from './founder/FounderPaymentsPage';
 import { FounderReportsPage } from './founder/FounderReportsPage';
 import { FounderTrendsPage } from './founder/FounderTrendsPage';
+import FounderImageSearchesPanel from './founder/FounderImageSearchesPanel';
 
 interface MerchantRecord {
   id: string;
@@ -162,7 +163,7 @@ export default function OwnerDashboard({
 }
 
 function OwnerDashboardHome({ onShowToast }: { onShowToast?: (msg: string) => void }) {
-  const [activeTab, setActiveTab] = useState<'merchants' | 'receipts' | 'subscriptions' | 'plans' | 'reports'>('merchants');
+  const [activeTab, setActiveTab] = useState<'merchants' | 'receipts' | 'subscriptions' | 'plans' | 'reports' | 'image_searches'>('merchants');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingMerchant, setEditingMerchant] = useState<MerchantRecord | null>(null);
   const [widgetOrder, setWidgetOrder] = useState(['alerts', 'radar', 'merchants', 'subscriptions', 'reports', 'sales']);
@@ -668,6 +669,15 @@ function OwnerDashboardHome({ onShowToast }: { onShowToast?: (msg: string) => vo
         >
           📊 التقارير المالية (MRR)
         </button>
+
+        <button
+          onClick={() => setActiveTab('image_searches')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+            activeTab === 'image_searches' ? 'bg-amber-500 text-slate-950 font-black' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          📷 البحث بالصورة (كل المسوقين)
+        </button>
       </div>
 
       {/* Founder Maintenance Mode Control */}
@@ -1167,6 +1177,11 @@ function OwnerDashboardHome({ onShowToast }: { onShowToast?: (msg: string) => vo
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB 5: IMAGE SEARCHES (ALL MARKETERS - FOUNDER ONLY) */}
+      {activeTab === 'image_searches' && (
+        <FounderImageSearchesPanel />
       )}
 
     </div>

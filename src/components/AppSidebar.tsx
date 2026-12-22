@@ -610,6 +610,17 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
           },
         },
         {
+          id: 'image_competitors_tab',
+          label: 'البحث بالصورة عن المنافسين',
+          icon: <Camera className="w-4 h-4 text-amber-300" />,
+          preloadTab: 'image_competitors',
+          isActive: activeTab === 'image_competitors',
+          action: () => {
+            onSelectTab('image_competitors');
+            if (typeof window !== 'undefined') window.history.pushState({}, '', '/image-competitors');
+          },
+        },
+        {
           id: 'analytics_tab',
           label: 'تحليل الأسعار',
           icon: <BarChart3 className="w-4 h-4 text-teal-300" />,

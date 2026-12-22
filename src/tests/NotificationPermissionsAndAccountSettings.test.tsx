@@ -241,20 +241,46 @@ describe('First-Time Notification API Permission & Account Settings WhatsApp vs 
       notifyChannels: { inApp: true, browserPush: true, sound: true },
     });
 
-    // Mode 1: WhatsApp ONLY -> browser Notification constructor MUST NOT be called, WhatsApp dispatched = true
-    saveAccountNotificationChannelPrefs({ channelMode: 'whatsapp_only' });
-    const item1 = getStoredWatchlist()[0];
-    const waOnlyRes = await evaluateCompetitorPriceAgainstPricingEngine({
-      item: item1,
-      newPrice: 15500,
-      competitorName: 'أمازون مصر (Amazon.eg)',
-      platformName: 'Amazon.eg',
+    // Mode 1: WhatsApp ONLY -> browser Notification constructor MUST NOT be called, WhatsApp dispatched = true via server API
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
+      const url = String(input || '');
+      if (url.includes('/api/watchlist/whatsapp/dispatch-alert')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            configured: true,
+            dispatched: true,
+            status: 'sent_cloud_api',
+            method: 'cloud_api',
+            deepLink: 'https://api.whatsapp.com/send?phone=201012345678&text=test',
+            message: 'تم الإرسال عبر واتساب بنجاح.',
+          }),
+        } as Response;
+      }
+      return {
+        ok: true,
+        json: async () => ({ success: true, configured: true, provider: 'cloud_api' }),
+      } as Response;
     });
 
-    expect(waOnlyRes.triggered).toBe(true);
-    expect(waOnlyRes.channelsDispatched?.whatsapp).toBe(true);
-    expect(waOnlyRes.channelsDispatched?.browserPush).toBe(false);
-    expect(MockNotif).not.toHaveBeenCalled();
+    try {
+      saveAccountNotificationChannelPrefs({ channelMode: 'whatsapp_only' });
+      const item1 = getStoredWatchlist()[0];
+      const waOnlyRes = await evaluateCompetitorPriceAgainstPricingEngine({
+        item: item1,
+        newPrice: 15500,
+        competitorName: 'أمازون مصر (Amazon.eg)',
+        platformName: 'Amazon.eg',
+      });
+
+      expect(waOnlyRes.triggered).toBe(true);
+      expect(waOnlyRes.channelsDispatched?.whatsapp).toBe(true);
+      expect(waOnlyRes.channelsDispatched?.browserPush).toBe(false);
+      expect(MockNotif).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
 
     // Mode 2: Browser ONLY -> browser Notification constructor MUST be called, WhatsApp dispatched = false
     saveAccountNotificationChannelPrefs({ channelMode: 'browser_only' });

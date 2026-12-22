@@ -181,6 +181,8 @@ vi.mock('../lib/supabase', () => {
     },
     getTraderLastSyncAt: vi.fn(() => null),
     isDemoOrOrphanProduct: vi.fn(() => false),
+    isFakeDemoProductContent: vi.fn(() => false),
+    purgeFakeDemoProductsFromStorageAndDb: vi.fn(async () => undefined),
     recordTraderLastSyncAt: vi.fn(async () => new Date().toISOString()),
     multiTenantDb: {
       addNotification: vi.fn().mockResolvedValue({ id: 'notif-1' }),

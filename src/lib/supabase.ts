@@ -586,23 +586,29 @@ export async function invokeUpdateTraderEdgeFunction(
   }
 }
 
-export function isDemoOrOrphanProduct(p: any): boolean {
+export function isFakeDemoProductContent(p: any): boolean {
   if (!p) return true;
-  const id = String(p.id || '');
+  const id = String(p.id || '').trim();
   const sku = String(p.sku || '').trim().toUpperCase();
   const title = String(p.title || '');
-  const traderId = String(p.trader_id || '').trim();
-  if (!traderId) return true;
   if (DEMO_SKUS.has(sku)) return true;
   if (
+    id.startsWith('sp-KHL-') ||
     id.startsWith('PRD-AMZ-') ||
     id.startsWith('PRD-NOON-') ||
     id.startsWith('prod-amz-') ||
     id.startsWith('prod-noon-') ||
+    sku.startsWith('KHL-SKU') ||
+    sku.startsWith('DEMO') ||
+    sku.startsWith('TEST') ||
     sku.includes('MS-DESK') ||
     sku.includes('S24') ||
     sku.includes('AIRPODS') ||
     sku.includes('ANKER') ||
+    title.includes('طقم أول جرايت تركي') ||
+    title.includes('طقم أواني جرانيت تركي') ||
+    title.includes('جرايت تركي') ||
+    title.includes('قلاية هوائية ذكية سعة 5.5 لتر') ||
     title.includes('سامسونج') ||
     title.includes('إيربودز') ||
     title.includes('كرسي مكتب هيدروليك')
@@ -610,6 +616,90 @@ export function isDemoOrOrphanProduct(p: any): boolean {
     return true;
   }
   return false;
+}
+
+export function isDemoOrOrphanProduct(p: any): boolean {
+  if (!p) return true;
+  const traderId = String(p.trader_id || '').trim();
+  if (!traderId) return true;
+  return isFakeDemoProductContent(p);
+}
+
+let hasPurgedFakeProductsFromDbSession = false;
+
+export async function purgeFakeDemoProductsFromStorageAndDb(
+  dbClient: any = supabaseClient,
+  forceDbCleanup = false
+): Promise<void> {
+  if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
+    try {
+      const keysToProcess: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k) keysToProcess.push(k);
+      }
+
+      for (const k of keysToProcess) {
+        if (
+          k.startsWith('radar_multi_tenant_products_') ||
+          k.startsWith('merchant_catalog_items_v1_') ||
+          k === 'radar_inventory_sync' ||
+          k === 'merchant_radar_inventory_records_v1' ||
+          k === 'merchant_radar_live_products_v1' ||
+          k === 'merchant_radar_live_products_v2'
+        ) {
+          try {
+            const raw = localStorage.getItem(k);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              const cleaned = parsed.filter((item: any) => !isFakeDemoProductContent(item));
+              if (cleaned.length !== parsed.length) {
+                localStorage.setItem(k, JSON.stringify(cleaned));
+              }
+            }
+          } catch {}
+        } else if (k.startsWith('radar_cache_v1_') && k.includes('products_')) {
+          try {
+            const raw = localStorage.getItem(k);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (parsed?.data?.products && Array.isArray(parsed.data.products)) {
+              const cleaned = parsed.data.products.filter(
+                (item: any) => !isFakeDemoProductContent(item)
+              );
+              if (cleaned.length !== parsed.data.products.length) {
+                parsed.data.products = cleaned;
+                parsed.data.total = cleaned.length;
+                localStorage.setItem(k, JSON.stringify(parsed));
+              }
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  if (dbClient && typeof dbClient.from === 'function' && (forceDbCleanup || !hasPurgedFakeProductsFromDbSession)) {
+    hasPurgedFakeProductsFromDbSession = true;
+    const patterns: Array<{ col: string; val: string }> = [
+      { col: 'sku', val: 'KHL-SKU%' },
+      { col: 'sku', val: 'DEMO%' },
+      { col: 'sku', val: 'TEST%' },
+      { col: 'title', val: '%طقم أول جرايت تركي%' },
+      { col: 'title', val: '%طقم أواني جرانيت تركي%' },
+      { col: 'title', val: '%جرايت تركي%' },
+      { col: 'title', val: '%قلاية هوائية ذكية سعة 5.5 لتر%' },
+    ];
+    for (const p of patterns) {
+      try {
+        const delBuilder = dbClient.from('products')?.delete?.();
+        if (delBuilder && typeof delBuilder.ilike === 'function') {
+          await delBuilder.ilike(p.col, p.val);
+        }
+      } catch {}
+    }
+  }
 }
 
 // Local isolated storage keys helper for multi-tenant isolation
@@ -2656,6 +2746,9 @@ if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
 
     // 4. Purge any stale fake 'خالد محمد' entries and enforce 'خالد محروس' for A23IW2QPEITPWT
     purgeKhaledMohamedFromLocalStorage();
+
+    // 5. Purge any fake/demo/test products from localStorage
+    void purgeFakeDemoProductsFromStorageAndDb(null, false);
   } catch (e) {
     console.warn('[Storage Cleanup Error]:', e);
   }

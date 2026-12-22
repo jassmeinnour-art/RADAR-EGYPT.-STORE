@@ -65,6 +65,18 @@ import { WatchlistNotificationModal } from './WatchlistNotificationModal';
 import { AutoPricingSettingsModal } from './AutoPricingSettingsModal';
 import { loadAutoPricingRules } from '../data/autoPricingEngineData';
 import { AutoPricingRule } from '../types/autoPricing';
+import {
+  ACCOUNT_NOTIFICATION_CHANNELS_EVENT,
+  AccountNotificationChannelPrefs,
+  getAccountNotificationChannelPrefs,
+  saveAccountNotificationChannelPrefs,
+} from '../services/notificationChannelPreferences';
+import {
+  fetchWhatsAppGatewayStatus,
+  sanitizeWhatsAppDeepLink,
+  sendTestWatchlistWhatsAppAlert,
+  WhatsAppGatewayStatus,
+} from '../services/whatsappService';
 
 export interface WatchlistManagerProps {
   watchlist?: WatchlistItem[];
@@ -158,21 +170,38 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
     };
   }, []);
 
-  // Web Notifications API state
+  // Web Notifications API & WhatsApp Gateway state
   const [isNotifModalOpen, setIsNotifModalOpen] = useState(false);
   const [webNotifPermission, setWebNotifPermission] = useState<NotificationPermission | 'unsupported'>('default');
   const [isTestingWebNotif, setIsTestingWebNotif] = useState(false);
+  const [isTestingWhatsApp, setIsTestingWhatsApp] = useState(false);
+  const [channelPrefs, setChannelPrefs] = useState<AccountNotificationChannelPrefs>(() =>
+    getAccountNotificationChannelPrefs()
+  );
+  const [waGatewayStatus, setWaGatewayStatus] = useState<WhatsAppGatewayStatus | null>(null);
   const [notifPrefs, setNotifPrefs] = useState<WatchlistNotificationPreferences>(() =>
     getWatchlistNotificationPreferences()
   );
 
   useEffect(() => {
     setWebNotifPermission(getWebNotificationPermission());
+    let active = true;
+    fetchWhatsAppGatewayStatus()
+      .then((status) => {
+        if (active) setWaGatewayStatus(status);
+      })
+      .catch(() => {});
+
     const handlePrefsSync = () => {
       setNotifPrefs(getWatchlistNotificationPreferences());
     };
+    const handleChannelsSync = () => {
+      setChannelPrefs(getAccountNotificationChannelPrefs());
+    };
     window.addEventListener('merchant_watchlist_prefs_updated', handlePrefsSync);
+    window.addEventListener(ACCOUNT_NOTIFICATION_CHANNELS_EVENT, handleChannelsSync);
     window.addEventListener('storage', handlePrefsSync);
+    window.addEventListener('storage', handleChannelsSync);
 
     const handleSwMessage = (event: MessageEvent) => {
       if (event.data?.type === 'WATCHLIST_NOTIFICATION_CLICK' && event.data?.productId) {
@@ -187,8 +216,11 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
     }
 
     return () => {
+      active = false;
       window.removeEventListener('merchant_watchlist_prefs_updated', handlePrefsSync);
+      window.removeEventListener(ACCOUNT_NOTIFICATION_CHANNELS_EVENT, handleChannelsSync);
       window.removeEventListener('storage', handlePrefsSync);
+      window.removeEventListener('storage', handleChannelsSync);
       if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
         navigator.serviceWorker?.removeEventListener?.('message', handleSwMessage);
       }
@@ -676,6 +708,7 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
                       inApp: e.target.checked,
                       browserPush: config?.notifyChannels?.browserPush !== false,
                       sound: config?.notifyChannels?.sound !== false,
+                      whatsapp: config?.notifyChannels?.whatsapp !== false,
                     },
                   })
                 }
@@ -694,6 +727,7 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
                       inApp: config?.notifyChannels?.inApp !== false,
                       browserPush: checked,
                       sound: config?.notifyChannels?.sound !== false,
+                      whatsapp: config?.notifyChannels?.whatsapp !== false,
                     },
                   });
                   if (checked) {
@@ -709,6 +743,30 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
                 className="w-3.5 h-3.5 rounded text-indigo-600"
               />
               <span>إشعار المتصفح</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config?.notifyChannels?.whatsapp !== false}
+                onChange={(e) =>
+                  handleUpdateProductAlertConfig(
+                    item.productId,
+                    {
+                      notifyChannels: {
+                        inApp: config?.notifyChannels?.inApp !== false,
+                        browserPush: config?.notifyChannels?.browserPush !== false,
+                        sound: config?.notifyChannels?.sound !== false,
+                        whatsapp: e.target.checked,
+                      },
+                    },
+                    e.target.checked
+                      ? 'تم تفعيل تنبيه واتساب لهذا المنتج عند أي تغير مفاجئ'
+                      : 'تم إيقاف تنبيه واتساب لهذا المنتج'
+                  )
+                }
+                className="w-3.5 h-3.5 rounded text-emerald-600"
+              />
+              <span>واتساب</span>
             </label>
           </div>
         </div>
@@ -751,18 +809,49 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
 
         {evalFeedback && (
           <div
-            className={`p-2 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 ${
+            className={`p-2.5 rounded-lg border text-[11px] font-bold space-y-2 ${
               evalFeedback.triggered
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : 'bg-amber-50 border-amber-200 text-amber-800'
             }`}
           >
-            {evalFeedback.triggered ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            ) : (
-              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <div className="flex items-center gap-1.5">
+              {evalFeedback.triggered ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              )}
+              <span>{evalFeedback.reason}</span>
+            </div>
+            {evalFeedback.triggered && (
+              <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                <span className={`px-2 py-0.5 rounded-md border ${evalFeedback.channelsDispatched?.inApp ? 'bg-white border-emerald-300 text-emerald-800' : 'bg-slate-100 border-slate-200 text-slate-500'}`}>
+                  التطبيق: {evalFeedback.channelsDispatched?.inApp ? 'تم ✓' : 'مغلق'}
+                </span>
+                <span className={`px-2 py-0.5 rounded-md border ${evalFeedback.channelsDispatched?.browserPush ? 'bg-white border-indigo-300 text-indigo-800' : 'bg-slate-100 border-slate-200 text-slate-500'}`}>
+                  المتصفح: {evalFeedback.channelsDispatched?.browserPush ? 'تم ✓' : 'غير مفعل'}
+                </span>
+                <span className={`px-2 py-0.5 rounded-md border ${evalFeedback.channelsDispatched?.whatsapp ? 'bg-white border-emerald-400 text-emerald-800' : 'bg-slate-100 border-slate-200 text-slate-500'}`}>
+                  واتساب:{' '}
+                  {evalFeedback.channelsDispatched?.whatsapp
+                    ? 'تم الإرسال ✓'
+                    : evalFeedback.whatsappStatus === 'failed'
+                      ? 'فشل الإرسال'
+                      : 'غير مفعّل'}
+                </span>
+                {!evalFeedback.channelsDispatched?.whatsapp &&
+                  sanitizeWhatsAppDeepLink(evalFeedback.whatsappDeepLink) && (
+                    <a
+                      href={sanitizeWhatsAppDeepLink(evalFeedback.whatsappDeepLink)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white transition"
+                    >
+                      فتح في واتساب
+                    </a>
+                  )}
+              </div>
             )}
-            <span>{evalFeedback.reason}</span>
           </div>
         )}
       </div>
@@ -824,27 +913,38 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs sm:text-sm font-black font-['Alexandria']">
-                    تنبيهات المتصفح للتغيرات السعرية الحادة (Web Push)
+                    تنبيهات فورية عبر المنصة وواتساب للتغيرات السعرية الحادة
                   </span>
                   {webNotifPermission === 'granted' ? (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/30 text-emerald-300 border border-emerald-400/30">
-                      مفعّل ويعمل لحظياً ✓
+                      المتصفح مفعّل ✓
                     </span>
                   ) : webNotifPermission === 'denied' ? (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-500/30 text-rose-300 border border-rose-400/30">
-                      محظور بالمتصفح ✕
+                      المتصفح محظور ✕
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/30 text-amber-300 border border-amber-400/30">
                       بحاجة لتفعيل الإذن 🔔
                     </span>
                   )}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                      channelPrefs.whatsappEnabled && waGatewayStatus?.configured
+                        ? 'bg-emerald-500/30 text-emerald-200 border-emerald-400/40'
+                        : 'bg-slate-700/60 text-slate-300 border-slate-600'
+                    }`}
+                  >
+                    {channelPrefs.whatsappEnabled && waGatewayStatus?.configured
+                      ? 'واتساب تلقائي متصل ✓'
+                      : 'واتساب غير مفعّل'}
+                  </span>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/30 text-indigo-200 border border-indigo-400/30 font-mono">
                     عتبة التغير الحاد: ≥ {notifPrefs.minPriceDropPercentage}%
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  إشعارات متصفح فورية عبر Service Worker عند حدوث تغير حاد في أسعار المنتجات المضافة لقائمة المتابعة
+                  إشعارات فورية داخل المنصة وعبر المتصفح وواتساب عند هبوط أو ارتفاع أسعار المنافسين في قائمة المتابعة
                 </p>
               </div>
             </div>
@@ -868,6 +968,53 @@ export const WatchlistManager: React.FC<WatchlistManagerProps> = ({
                   <span>تفعيل إشعارات المتصفح 🔔</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const updated = saveAccountNotificationChannelPrefs({
+                    whatsappEnabled: !channelPrefs.whatsappEnabled,
+                  });
+                  setChannelPrefs(updated);
+                  onShowToast?.(
+                    updated.whatsappEnabled
+                      ? 'تم تفعيل تنبيهات واتساب الفورية لقائمة المتابعة'
+                      : 'تم إيقاف تنبيهات واتساب الفورية'
+                  );
+                }}
+                className={`h-8 px-3 rounded-xl active:scale-95 text-xs font-bold flex items-center gap-1.5 transition border cursor-pointer ${
+                  channelPrefs.whatsappEnabled
+                    ? 'bg-emerald-700/80 hover:bg-emerald-600 text-white border-emerald-400/40'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-600'
+                }`}
+              >
+                <span>{channelPrefs.whatsappEnabled ? 'واتساب: مفعّل' : 'تفعيل واتساب'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isTestingWhatsApp || !waGatewayStatus?.configured}
+                onClick={async () => {
+                  setIsTestingWhatsApp(true);
+                  try {
+                    const res = await sendTestWatchlistWhatsAppAlert(
+                      channelPrefs.whatsappPhone || '',
+                      'التاجر'
+                    );
+                    onShowToast?.(res.serverMessage || 'واتساب غير مفعّل');
+                  } finally {
+                    setIsTestingWhatsApp(false);
+                  }
+                }}
+                title={!waGatewayStatus?.configured ? 'واتساب غير مفعّل' : 'اختبار إرسال تنبيه واتساب'}
+                className={`h-8 px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition ${
+                  waGatewayStatus?.configured
+                    ? 'bg-slate-800 hover:bg-slate-700 active:scale-95 text-emerald-300 border-emerald-500/40 cursor-pointer'
+                    : 'bg-slate-800/60 text-slate-500 border-slate-700 cursor-not-allowed'
+                }`}
+              >
+                <span>{isTestingWhatsApp ? 'جاري الإرسال...' : waGatewayStatus?.configured ? 'اختبار واتساب' : 'واتساب غير مفعّل'}</span>
+              </button>
 
               <button
                 type="button"

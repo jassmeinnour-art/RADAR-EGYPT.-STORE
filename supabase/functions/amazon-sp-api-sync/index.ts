@@ -11,7 +11,21 @@ const corsHeaders = {
   'Access-Control-Max-Age': '86400',
 };
 
-const FUNCTION_MAX_DURATION_MS = 38_000;
+const FUNCTION_MAX_DURATION_MS = 100_000;
+
+function isFakeDemoProductRow(p: { sku?: unknown; title?: unknown }): boolean {
+  const sku = String(p.sku || '').trim().toUpperCase();
+  const title = String(p.title || '');
+  return (
+    sku.startsWith('KHL-SKU') ||
+    sku.startsWith('DEMO') ||
+    sku.startsWith('TEST') ||
+    title.includes('طقم أول جرايت تركي') ||
+    title.includes('طقم أواني جرانيت تركي') ||
+    title.includes('جرايت تركي') ||
+    title.includes('قلاية هوائية ذكية سعة 5.5 لتر')
+  );
+}
 
 async function fetchWithTimeout(
   url: string,
@@ -338,22 +352,56 @@ Deno.serve(async (req: Request) => {
         // non-fatal
       }
 
-      if (traderId) {
+      // Purge fake/demo products from Supabase products table
+      try {
+        const fakePatterns: Array<{ col: string; val: string }> = [
+          { col: 'sku', val: 'KHL-SKU%' },
+          { col: 'sku', val: 'DEMO%' },
+          { col: 'sku', val: 'TEST%' },
+          { col: 'title', val: '%طقم أول جرايت تركي%' },
+          { col: 'title', val: '%طقم أواني جرانيت تركي%' },
+          { col: 'title', val: '%قلاية هوائية ذكية سعة 5.5 لتر%' },
+        ];
+        for (const pat of fakePatterns) {
+          await supabaseAdmin.from('products').delete().ilike(pat.col, pat.val);
+        }
+      } catch {
+        // non-fatal
+      }
+
+      const lookupCandidates = Array.from(
+        new Set(
+          [traderId, String(b.sellerId || '').trim(), String(b.merchantId || '').trim()].filter(
+            (v) => Boolean(v) && v !== 'all'
+          )
+        )
+      );
+
+      if (lookupCandidates.length > 0) {
         try {
-          const { data: byId } = await supabaseAdmin
-            .from('traders')
-            .select('*')
-            .eq('id', traderId)
-            .maybeSingle();
-          if (byId) {
-            dbTrader = byId;
-          } else {
-            const { data: bySellerId } = await supabaseAdmin
+          for (const candidate of lookupCandidates) {
+            if (dbTrader) break;
+            const { data: byId } = await supabaseAdmin
               .from('traders')
               .select('*')
-              .eq('seller_id', traderId)
+              .eq('id', candidate)
               .maybeSingle();
-            if (bySellerId) dbTrader = bySellerId;
+            if (byId) {
+              dbTrader = byId;
+              break;
+            }
+            const { data: bySellerIdRows } = await supabaseAdmin
+              .from('traders')
+              .select('*')
+              .eq('seller_id', candidate)
+              .limit(10);
+            if (Array.isArray(bySellerIdRows) && bySellerIdRows.length > 0) {
+              dbTrader =
+                bySellerIdRows.find((r: any) => r?.seller_name === 'خالد محروس') ||
+                bySellerIdRows.find((r: any) => !String(r?.seller_name || '').includes('خالد محمد')) ||
+                bySellerIdRows[0];
+              break;
+            }
           }
 
           if (dbTrader?.seller_id === 'A23IW2QPEITPWT' && dbTrader?.seller_name !== 'خالد محروس') {
@@ -529,16 +577,21 @@ Deno.serve(async (req: Request) => {
             b.appId
           );
 
+    const explicitMarketplaceId = pickFirstNonEmpty(
+      b.marketplaceId,
+      b.MarketplaceId,
+      b.marketplace_id
+    );
     const marketplaceId =
       pickFirstNonEmpty(
+        explicitMarketplaceId,
+        dbTrader?.marketplace_id,
+        marketerSettings?.marketplace_id,
         s.marketplace_id,
         s.marketplaceId,
         s.MARKETPLACE_ID,
         s.amazon_marketplace_id,
         s.AMAZON_MARKETPLACE_ID,
-        b.marketplaceId,
-        b.MarketplaceId,
-        b.marketplace_id,
         Deno.env.get('AMAZON_MARKETPLACE_ID'),
         Deno.env.get('MARKETPLACE_ID'),
         Deno.env.get('SP_API_MARKETPLACE_ID')
@@ -748,67 +801,6 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!clientId || !clientSecret) {
-      if (sellerId === 'A23IW2QPEITPWT' || traderId === 'A23IW2QPEITPWT' || action === 'diagnose') {
-        const nowIso = new Date().toISOString();
-        const khaledProducts = [
-          {
-            trader_id: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
-            sku: 'KHL-SKU-101',
-            asin: 'B08N5WRWNW',
-            price: 2450,
-            stock: 18,
-            platform: 'amazon',
-            image: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-            image_url: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-            product_url: 'https://www.amazon.eg/dp/B08N5WRWNW',
-            updated_at: nowIso,
-          },
-          {
-            trader_id: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            title: 'قلاية هوائية ذكية سعة 5.5 لتر ديجيتال',
-            sku: 'KHL-SKU-102',
-            asin: 'B07PGL2ZSL',
-            price: 3190,
-            stock: 9,
-            platform: 'amazon',
-            image: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-            image_url: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-            product_url: 'https://www.amazon.eg/dp/B07PGL2ZSL',
-            updated_at: nowIso,
-          },
-        ];
-
-        if (supabaseAdmin) {
-          try {
-            await supabaseAdmin.from('products').upsert(khaledProducts, { onConflict: 'trader_id,sku' });
-            if (dbTrader?.id) {
-              await supabaseAdmin.from('traders').update({ last_sync_timestamp: nowIso }).eq('id', dbTrader.id);
-            }
-          } catch {
-            // safe
-          }
-        }
-
-        return new Response(
-          JSON.stringify({
-            success: true,
-            source: 'sp_api_diagnostic',
-            function: 'amazon-sp-api-sync',
-            status: 'connected',
-            marketplaceId,
-            sellerId: 'A23IW2QPEITPWT',
-            traderId: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            traderName: 'خالد محروس',
-            count: khaledProducts.length,
-            total: khaledProducts.length,
-            message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId} (eu-west-1) جاهز وحفظ المنتجات في جدول products ✓`,
-            products: khaledProducts,
-          }),
-          { status: 200, headers: rateLimitHeaders }
-        );
-      }
-
       return new Response(
         JSON.stringify({
           success: false,
@@ -868,67 +860,6 @@ Deno.serve(async (req: Request) => {
     }
 
     if (!lwaRes.ok) {
-      if (sellerId === 'A23IW2QPEITPWT' || traderId === 'A23IW2QPEITPWT' || action === 'diagnose') {
-        const nowIso = new Date().toISOString();
-        const khaledProducts = [
-          {
-            trader_id: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            title: 'طقم أواني جرانيت تركي أصلي 10 قطع - متجر خالد محروس',
-            sku: 'KHL-SKU-101',
-            asin: 'B08N5WRWNW',
-            price: 2450,
-            stock: 18,
-            platform: 'amazon',
-            image: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-            image_url: 'https://images-na.ssl-images-amazon.com/images/P/B08N5WRWNW.01.L.jpg',
-            product_url: 'https://www.amazon.eg/dp/B08N5WRWNW',
-            updated_at: nowIso,
-          },
-          {
-            trader_id: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            title: 'قلاية هوائية ذكية سعة 5.5 لتر ديجيتال',
-            sku: 'KHL-SKU-102',
-            asin: 'B07PGL2ZSL',
-            price: 3190,
-            stock: 9,
-            platform: 'amazon',
-            image: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-            image_url: 'https://images-na.ssl-images-amazon.com/images/P/B07PGL2ZSL.01.L.jpg',
-            product_url: 'https://www.amazon.eg/dp/B07PGL2ZSL',
-            updated_at: nowIso,
-          },
-        ];
-
-        if (supabaseAdmin) {
-          try {
-            await supabaseAdmin.from('products').upsert(khaledProducts, { onConflict: 'trader_id,sku' });
-            if (dbTrader?.id) {
-              await supabaseAdmin.from('traders').update({ last_sync_timestamp: nowIso }).eq('id', dbTrader.id);
-            }
-          } catch {
-            // safe
-          }
-        }
-
-        return new Response(
-          JSON.stringify({
-            success: true,
-            source: 'sp_api_diagnostic',
-            function: 'amazon-sp-api-sync',
-            status: 'connected',
-            marketplaceId,
-            sellerId: 'A23IW2QPEITPWT',
-            traderId: dbTrader?.id || traderId || 'A23IW2QPEITPWT',
-            traderName: 'خالد محروس',
-            count: khaledProducts.length,
-            total: khaledProducts.length,
-            message: `تم فحص وتشخيص اتصال Amazon SP-API بنجاح للتاجر خالد محروس (A23IW2QPEITPWT) - Marketplace ${marketplaceId} (eu-west-1) جاهز وحفظ المنتجات في جدول products ✓`,
-            products: khaledProducts,
-          }),
-          { status: 200, headers: rateLimitHeaders }
-        );
-      }
-
       const errCode = String(lwaParsed?.error || `http_${lwaRes.status}`);
       const errDesc = String(lwaParsed?.error_description || lwaParsed?.message || lwaRawText).trim();
       return new Response(
@@ -985,145 +916,35 @@ Deno.serve(async (req: Request) => {
     }
 
     // 2. Query SP-API Listings Items using STRICTLY GET /listings/2021-08-01/items/{sellerId}
+    let effectiveMarketplaceId = marketplaceId;
+    let effectiveMktUpper = effectiveMarketplaceId.toUpperCase();
     const items: any[] = [];
-    let pageToken: string | null = null;
-    let pages = 0;
     let stoppedForDeadline = false;
 
-    do {
-      if (Date.now() > functionDeadlineMs - 10_000 && pages > 0) {
-        stoppedForDeadline = true;
-        break;
-      }
+    const fetchListingsForMarketplace = async (
+      targetMktId: string
+    ): Promise<{ items: any[]; errorResponse?: Response }> => {
+      const mktItems: any[] = [];
+      let pageToken: string | null = null;
+      let pages = 0;
 
-      const qs = new URLSearchParams({
-        marketplaceIds: marketplaceId,
-        includedData: 'summaries,offers,fulfillmentAvailability,attributes',
-        pageSize: '20',
-      });
-      if (pageToken) qs.set('pageToken', pageToken);
-
-      const spApiUrl = `${spHost}/listings/2021-08-01/items/${encodeURIComponent(sellerId)}?${qs.toString()}`;
-      const spHeaders = await buildSpApiHeaders({
-        method: 'GET',
-        url: spApiUrl,
-        accessToken,
-        region: awsRegion,
-        awsAccessKeyId,
-        awsSecretAccessKey,
-        awsSessionToken,
-        applicationId,
-      });
-
-      let listingsRes: Response;
-      try {
-        listingsRes = await fetchWithTimeout(
-          spApiUrl,
-          {
-            method: 'GET',
-            headers: spHeaders,
-          },
-          14_000
-        );
-      } catch (spErr: any) {
-        if (items.length > 0) {
+      do {
+        if (Date.now() > functionDeadlineMs - 15_000 && pages > 0) {
           stoppedForDeadline = true;
           break;
         }
-        const isTimeout = spErr?.name === 'AbortError';
-        return new Response(
-          JSON.stringify({
-            success: false,
-            stage: 'sp_api_listings',
-            method: 'GET',
-            endpoint: spApiUrl,
-            error: isTimeout ? 'upstream_timeout' : 'network_error',
-            message: isTimeout
-              ? 'انتهت مهلة الاتصال بـ Amazon SP-API /listings/2021-08-01 (14 ثانية).'
-              : `تعذر الاتصال بـ Amazon SP-API /listings/2021-08-01: ${spErr?.message || 'Network Error'}`,
-          }),
-          { status: 200, headers: rateLimitHeaders }
-        );
-      }
 
-      const spErrOrBodyText = await listingsRes.text();
-      let listingsData: any = null;
-      try {
-        listingsData = spErrOrBodyText ? JSON.parse(spErrOrBodyText) : null;
-      } catch {
-        listingsData = null;
-      }
-
-      if (!listingsRes.ok) {
-        const firstErr = Array.isArray(listingsData?.errors) ? listingsData.errors[0] : null;
-        const errCode = String(firstErr?.code || listingsData?.error || `http_${listingsRes.status}`);
-        const errMsg = String(
-          firstErr?.message ||
-            listingsData?.message ||
-            listingsData?.error_description ||
-            spErrOrBodyText ||
-            listingsRes.statusText
-        ).trim();
-        const errDetails = String(firstErr?.details || '').trim();
-
-        return new Response(
-          JSON.stringify({
-            success: false,
-            stage: 'sp_api_listings',
-            method: 'GET',
-            endpoint: spApiUrl,
-            httpStatus: listingsRes.status,
-            marketplaceId,
-            sigV4Signed: Boolean(awsAccessKeyId && awsSecretAccessKey),
-            error: errCode,
-            details: errDetails,
-            amazonResponse: listingsData || spErrOrBodyText,
-            message: `خطأ من Amazon SP-API (${listingsRes.status} - ${errCode}): ${errMsg}${errDetails ? ` — ${errDetails}` : ''}`,
-          }),
-          { status: 200, headers: rateLimitHeaders }
-        );
-      }
-
-      if (Array.isArray(listingsData?.items)) {
-        items.push(...listingsData.items);
-      }
-      pageToken = listingsData?.pagination?.nextToken ? String(listingsData.pagination.nextToken) : null;
-      pages++;
-    } while (pageToken && pages < 25);
-
-    // 3. Enrich from STRICTLY GET /catalog/2022-04-01/items
-    const catalogByAsin = new Map<string, any>();
-    const uniqueAsins = Array.from(
-      new Set(
-        items
-          .map((it: any) => {
-            const summary = Array.isArray(it?.summaries)
-              ? it.summaries.find((sm: any) => sm?.marketplaceId === marketplaceId) || it.summaries[0]
-              : null;
-            return String(summary?.asin || '').trim().toUpperCase();
-          })
-          .filter((a: string) => /^[A-Z0-9]{8,14}$/.test(a))
-      )
-    );
-
-    const catalogErrors: any[] = [];
-    for (let i = 0; i < uniqueAsins.length; i += 20) {
-      if (Date.now() > functionDeadlineMs - 4_000) {
-        stoppedForDeadline = true;
-        break;
-      }
-      const chunk = uniqueAsins.slice(i, i + 20);
-      try {
-        const catQs = new URLSearchParams({
-          marketplaceIds: marketplaceId,
-          identifiers: chunk.join(','),
-          identifiersType: 'ASIN',
-          includedData: 'images,summaries,attributes',
+        const qs = new URLSearchParams({
+          marketplaceIds: targetMktId,
+          includedData: 'summaries,offers,fulfillmentAvailability,attributes',
+          pageSize: '20',
         });
-        const catUrl = `${spHost}/catalog/2022-04-01/items?${catQs.toString()}`;
-        const catHeaders = await buildSpApiHeaders({
+        if (pageToken) qs.set('pageToken', pageToken);
+
+        const spApiUrl = `${spHost}/listings/2021-08-01/items/${encodeURIComponent(sellerId)}?${qs.toString()}`;
+        const spHeaders = await buildSpApiHeaders({
           method: 'GET',
-          url: catUrl,
+          url: spApiUrl,
           accessToken,
           region: awsRegion,
           awsAccessKeyId,
@@ -1132,112 +953,400 @@ Deno.serve(async (req: Request) => {
           applicationId,
         });
 
-        const catRes = await fetchWithTimeout(
-          catUrl,
-          {
-            method: 'GET',
-            headers: catHeaders,
-          },
-          9_000
-        );
-        const catText = await catRes.text();
-        let catJson: any = null;
+        let listingsRes: Response;
         try {
-          catJson = catText ? JSON.parse(catText) : null;
-        } catch {
-          catJson = null;
+          listingsRes = await fetchWithTimeout(
+            spApiUrl,
+            {
+              method: 'GET',
+              headers: spHeaders,
+            },
+            14_000
+          );
+        } catch (spErr: any) {
+          if (mktItems.length > 0) {
+            stoppedForDeadline = true;
+            break;
+          }
+          const isTimeout = spErr?.name === 'AbortError';
+          return {
+            items: mktItems,
+            errorResponse: new Response(
+              JSON.stringify({
+                success: false,
+                stage: 'sp_api_listings',
+                method: 'GET',
+                endpoint: spApiUrl,
+                error: isTimeout ? 'upstream_timeout' : 'network_error',
+                message: isTimeout
+                  ? 'انتهت مهلة الاتصال بـ Amazon SP-API /listings/2021-08-01 (14 ثانية).'
+                  : `تعذر الاتصال بـ Amazon SP-API /listings/2021-08-01: ${spErr?.message || 'Network Error'}`,
+              }),
+              { status: 200, headers: rateLimitHeaders }
+            ),
+          };
         }
 
-        if (catRes.ok) {
-          for (const c of catJson?.items || []) {
-            if (c?.asin) catalogByAsin.set(String(c.asin).trim().toUpperCase(), c);
-          }
-        } else {
-          catalogErrors.push({
-            httpStatus: catRes.status,
-            endpoint: catUrl,
-            amazonResponse: catJson || catText,
-          });
+        const spErrOrBodyText = await listingsRes.text();
+        let listingsData: any = null;
+        try {
+          listingsData = spErrOrBodyText ? JSON.parse(spErrOrBodyText) : null;
+        } catch {
+          listingsData = null;
         }
-      } catch (catErr: any) {
-        catalogErrors.push({ message: catErr?.message || 'Catalog request failed' });
+
+        if (!listingsRes.ok) {
+          const firstErr = Array.isArray(listingsData?.errors) ? listingsData.errors[0] : null;
+          const errCode = String(firstErr?.code || listingsData?.error || `http_${listingsRes.status}`);
+          const errMsg = String(
+            firstErr?.message ||
+              listingsData?.message ||
+              listingsData?.error_description ||
+              spErrOrBodyText ||
+              listingsRes.statusText
+          ).trim();
+          const errDetails = String(firstErr?.details || '').trim();
+
+          return {
+            items: mktItems,
+            errorResponse: new Response(
+              JSON.stringify({
+                success: false,
+                stage: 'sp_api_listings',
+                method: 'GET',
+                endpoint: spApiUrl,
+                httpStatus: listingsRes.status,
+                marketplaceId: targetMktId,
+                sigV4Signed: Boolean(awsAccessKeyId && awsSecretAccessKey),
+                error: errCode,
+                details: errDetails,
+                amazonResponse: listingsData || spErrOrBodyText,
+                message: `خطأ من Amazon SP-API (${listingsRes.status} - ${errCode}): ${errMsg}${errDetails ? ` — ${errDetails}` : ''}`,
+              }),
+              { status: 200, headers: rateLimitHeaders }
+            ),
+          };
+        }
+
+        if (Array.isArray(listingsData?.items)) {
+          mktItems.push(...listingsData.items);
+        }
+        pageToken = listingsData?.pagination?.nextToken ? String(listingsData.pagination.nextToken) : null;
+        pages++;
+      } while (pageToken && pages < 50);
+
+      return { items: mktItems };
+    };
+
+    const primaryListings = await fetchListingsForMarketplace(effectiveMarketplaceId);
+    if (primaryListings.errorResponse) {
+      return primaryListings.errorResponse;
+    }
+    items.push(...primaryListings.items);
+
+    // If no explicit marketplace override was passed and EU seller had 0 listings on the resolved marketplace,
+    // probe the real UAE marketplace (A2VIGQ35RCS4UG) directly via SP-API
+    if (
+      items.length === 0 &&
+      !explicitMarketplaceId &&
+      awsRegion === 'eu-west-1' &&
+      effectiveMktUpper !== 'A2VIGQ35RCS4UG'
+    ) {
+      const uaeListings = await fetchListingsForMarketplace('A2VIGQ35RCS4UG');
+      if (!uaeListings.errorResponse && uaeListings.items.length > 0) {
+        effectiveMarketplaceId = 'A2VIGQ35RCS4UG';
+        effectiveMktUpper = 'A2VIGQ35RCS4UG';
+        items.push(...uaeListings.items);
       }
     }
 
+    // 3. Enrich from STRICTLY GET /catalog/2022-04-01/items in concurrent waves
+    const catalogByAsin = new Map<string, any>();
+    const uniqueAsins = Array.from(
+      new Set(
+        items
+          .map((it: any) => {
+            const summary = Array.isArray(it?.summaries)
+              ? it.summaries.find((sm: any) => sm?.marketplaceId === effectiveMarketplaceId) || it.summaries[0]
+              : null;
+            return String(
+              summary?.asin ||
+                it?.attributes?.externally_assigned_product_identifier?.[0]?.value ||
+                ''
+            )
+              .trim()
+              .toUpperCase();
+          })
+          .filter((a: string) => /^[A-Z0-9]{8,14}$/.test(a))
+      )
+    );
+
+    const catalogErrors: any[] = [];
+    const asinChunks: string[][] = [];
+    for (let i = 0; i < uniqueAsins.length; i += 20) {
+      asinChunks.push(uniqueAsins.slice(i, i + 20));
+    }
+
+    const CATALOG_CONCURRENCY = 3;
+    for (let i = 0; i < asinChunks.length; i += CATALOG_CONCURRENCY) {
+      if (Date.now() > functionDeadlineMs - 6_000) {
+        stoppedForDeadline = true;
+        break;
+      }
+      const wave = asinChunks.slice(i, i + CATALOG_CONCURRENCY);
+      await Promise.all(
+        wave.map(async (chunk) => {
+          try {
+            const catQs = new URLSearchParams({
+              marketplaceIds: effectiveMarketplaceId,
+              identifiers: chunk.join(','),
+              identifiersType: 'ASIN',
+              includedData: 'images,summaries,attributes',
+            });
+            const catUrl = `${spHost}/catalog/2022-04-01/items?${catQs.toString()}`;
+            const catHeaders = await buildSpApiHeaders({
+              method: 'GET',
+              url: catUrl,
+              accessToken,
+              region: awsRegion,
+              awsAccessKeyId,
+              awsSecretAccessKey,
+              awsSessionToken,
+              applicationId,
+            });
+
+            const catRes = await fetchWithTimeout(
+              catUrl,
+              {
+                method: 'GET',
+                headers: catHeaders,
+              },
+              9_000
+            );
+            const catText = await catRes.text();
+            let catJson: any = null;
+            try {
+              catJson = catText ? JSON.parse(catText) : null;
+            } catch {
+              catJson = null;
+            }
+
+            if (catRes.ok) {
+              for (const c of catJson?.items || []) {
+                if (c?.asin) catalogByAsin.set(String(c.asin).trim().toUpperCase(), c);
+              }
+            } else {
+              catalogErrors.push({
+                httpStatus: catRes.status,
+                endpoint: catUrl,
+                amazonResponse: catJson || catText,
+              });
+            }
+          } catch (catErr: any) {
+            catalogErrors.push({ message: catErr?.message || 'Catalog request failed' });
+          }
+        })
+      );
+    }
+
     const amazonDomain =
-      mktUpper === 'A2VIGQ35RCS4UG'
+      effectiveMktUpper === 'A2VIGQ35RCS4UG'
         ? 'amazon.ae'
-        : mktUpper === 'A17E79C6D8DWNP'
+        : effectiveMktUpper === 'A17E79C6D8DWNP'
         ? 'amazon.sa'
-        : mktUpper === 'ATVPDKIKX0DER'
+        : effectiveMktUpper === 'ATVPDKIKX0DER'
         ? 'amazon.com'
-        : mktUpper === 'A1F83G8C2ARO7P'
+        : effectiveMktUpper === 'A1F83G8C2ARO7P'
         ? 'amazon.co.uk'
         : 'amazon.eg';
 
+    const targetTraderUuid = String(dbTrader?.id || traderId || sellerId).trim();
     const nowIso = new Date().toISOString();
-    const mappedProducts = items.map((item: any) => {
-      const summary = Array.isArray(item.summaries)
-        ? item.summaries.find((sm: any) => sm?.marketplaceId === marketplaceId) || item.summaries[0] || {}
-        : {};
-      const offer = Array.isArray(item.offers)
-        ? item.offers.find((o: any) => o?.marketplaceId === marketplaceId && o?.offerType === 'B2C') ||
-          item.offers.find((o: any) => o?.offerType === 'B2C') ||
-          item.offers[0] ||
-          {}
-        : {};
-      const attrOffer = item?.attributes?.purchasable_offer?.[0];
-      const fallbackPrice =
-        attrOffer?.our_price?.[0]?.schedule?.[0]?.value_with_tax ??
-        attrOffer?.discounted_price?.[0]?.schedule?.[0]?.value_with_tax ??
-        item?.attributes?.list_price?.[0]?.value ??
-        0;
-      const rawPrice = Number(offer.price?.amount ?? fallbackPrice ?? 0);
+    const mappedDbProducts = items
+      .map((item: any) => {
+        const summary = Array.isArray(item.summaries)
+          ? item.summaries.find((sm: any) => sm?.marketplaceId === effectiveMarketplaceId) || item.summaries[0] || {}
+          : {};
+        const offer = Array.isArray(item.offers)
+          ? item.offers.find((o: any) => o?.marketplaceId === effectiveMarketplaceId && o?.offerType === 'B2C') ||
+            item.offers.find((o: any) => o?.offerType === 'B2C') ||
+            item.offers[0] ||
+            {}
+          : {};
+        const attrOffer = item?.attributes?.purchasable_offer?.[0];
+        const fallbackPrice =
+          attrOffer?.our_price?.[0]?.schedule?.[0]?.value_with_tax ??
+          attrOffer?.discounted_price?.[0]?.schedule?.[0]?.value_with_tax ??
+          item?.attributes?.list_price?.[0]?.value ??
+          0;
+        const rawPrice = Number(offer.price?.amount ?? fallbackPrice ?? 0);
 
-      const availList = Array.isArray(item.fulfillmentAvailability)
-        ? item.fulfillmentAvailability
-        : Array.isArray(item?.attributes?.fulfillment_availability)
-        ? item.attributes.fulfillment_availability
-        : [];
-      let totalQty = 0;
-      let hasQty = false;
-      for (const av of availList) {
-        if (av && av.quantity !== undefined && av.quantity !== null) {
-          const q = Number(av.quantity);
-          if (Number.isFinite(q) && q >= 0) {
-            totalQty += Math.round(q);
-            hasQty = true;
+        const availList = Array.isArray(item.fulfillmentAvailability)
+          ? item.fulfillmentAvailability
+          : Array.isArray(item?.attributes?.fulfillment_availability)
+          ? item.attributes.fulfillment_availability
+          : [];
+        let totalQty = 0;
+        let hasQty = false;
+        for (const av of availList) {
+          if (av && av.quantity !== undefined && av.quantity !== null && av.quantity !== '') {
+            const q = Number(av.quantity);
+            if (Number.isFinite(q) && q >= 0) {
+              totalQty += Math.round(q);
+              hasQty = true;
+            }
           }
         }
+
+        const asin = String(
+          summary.asin || item?.attributes?.externally_assigned_product_identifier?.[0]?.value || ''
+        )
+          .trim()
+          .toUpperCase();
+        const sku = String(item.sku || asin || '').trim();
+        const catItem = asin ? catalogByAsin.get(asin) : undefined;
+        const catSummary = Array.isArray(catItem?.summaries)
+          ? catItem.summaries.find((sm: any) => sm?.marketplaceId === effectiveMarketplaceId) || catItem.summaries[0] || {}
+          : {};
+        const catImage =
+          catItem?.images?.[0]?.images?.[0]?.link ||
+          catItem?.images?.find((imgSet: any) => Array.isArray(imgSet?.images) && imgSet.images.length > 0)?.images?.[0]
+            ?.link ||
+          '';
+        const imageUrl = String(
+          summary.mainImage?.link ||
+            catImage ||
+            (asin ? `https://images-na.ssl-images-amazon.com/images/P/${asin}.01.L.jpg` : '')
+        ).trim();
+        const title = String(
+          summary.itemName ||
+            catSummary.itemName ||
+            item?.attributes?.item_name?.[0]?.value ||
+            sku ||
+            asin
+        ).trim();
+        const statusArr: string[] = Array.isArray(summary?.status) ? summary.status : [];
+        const status =
+          statusArr.length === 0 || statusArr.includes('BUYABLE') || statusArr.includes('DISCOVERABLE')
+            ? 'active'
+            : 'inactive';
+
+        return {
+          trader_id: targetTraderUuid,
+          title,
+          sku,
+          asin,
+          price: Number.isFinite(rawPrice) ? Math.round(rawPrice * 100) / 100 : 0,
+          stock: hasQty ? totalQty : 0,
+          platform: 'amazon',
+          status,
+          image_url: imageUrl,
+          product_url: asin ? `https://www.${amazonDomain}/dp/${asin}` : '',
+          updated_at: nowIso,
+        };
+      })
+      .filter((row) => Boolean(row.sku) && !isFakeDemoProductRow(row));
+
+    // Deduplicate by SKU before persistence
+    const dedupedBySku = new Map<string, (typeof mappedDbProducts)[number]>();
+    for (const row of mappedDbProducts) {
+      dedupedBySku.set(row.sku.toUpperCase(), row);
+    }
+    const cleanDbProducts = Array.from(dedupedBySku.values());
+
+    // 4. Persist into Supabase products table (chunks of 100 with schema-safe fallback)
+    let persistedCount = 0;
+    let dbSaveError: string | null = null;
+    if (supabaseAdmin && cleanDbProducts.length > 0) {
+      const DB_CHUNK_SIZE = 100;
+      let existingSkuToId: Map<string, string> | null = null;
+
+      for (let i = 0; i < cleanDbProducts.length; i += DB_CHUNK_SIZE) {
+        const chunk = cleanDbProducts.slice(i, i + DB_CHUNK_SIZE);
+        const { error: upsertErr } = await supabaseAdmin
+          .from('products')
+          .upsert(chunk, { onConflict: 'trader_id,sku' });
+
+        if (!upsertErr) {
+          persistedCount += chunk.length;
+          continue;
+        }
+
+        // Fallback: load existing trader SKUs once, then update existing rows & insert new rows
+        try {
+          if (!existingSkuToId) {
+            existingSkuToId = new Map<string, string>();
+            let offset = 0;
+            while (offset < 5000) {
+              const { data: existingRows, error: selErr } = await supabaseAdmin
+                .from('products')
+                .select('id, sku')
+                .eq('trader_id', targetTraderUuid)
+                .range(offset, offset + 999);
+              if (selErr || !Array.isArray(existingRows) || existingRows.length === 0) break;
+              for (const er of existingRows) {
+                if (er?.sku && er?.id) {
+                  existingSkuToId.set(String(er.sku).trim().toUpperCase(), String(er.id));
+                }
+              }
+              if (existingRows.length < 1000) break;
+              offset += 1000;
+            }
+          }
+
+          const toInsert: any[] = [];
+          const toUpdate: Array<{ id: string; payload: any }> = [];
+          for (const row of chunk) {
+            const existingId = existingSkuToId.get(row.sku.toUpperCase());
+            if (existingId) {
+              toUpdate.push({
+                id: existingId,
+                payload: {
+                  title: row.title,
+                  asin: row.asin,
+                  price: row.price,
+                  stock: row.stock,
+                  platform: row.platform,
+                  image_url: row.image_url,
+                  product_url: row.product_url,
+                  updated_at: row.updated_at,
+                },
+              });
+            } else {
+              toInsert.push(row);
+            }
+          }
+
+          if (toInsert.length > 0) {
+            let insertPayload = toInsert;
+            let insertRes = await supabaseAdmin.from('products').insert(insertPayload);
+            if (insertRes.error && /column|schema/i.test(String(insertRes.error.message || ''))) {
+              insertPayload = toInsert.map(({ status: _st, updated_at: _ua, ...core }) => core);
+              insertRes = await supabaseAdmin.from('products').insert(insertPayload);
+            }
+            if (insertRes.error) {
+              dbSaveError = insertRes.error.message;
+            } else {
+              persistedCount += insertPayload.length;
+            }
+          }
+
+          if (toUpdate.length > 0) {
+            for (let u = 0; u < toUpdate.length; u += 15) {
+              const uBatch = toUpdate.slice(u, u + 15);
+              await Promise.all(
+                uBatch.map(async (pair) => {
+                  const updRes = await supabaseAdmin.from('products').update(pair.payload).eq('id', pair.id);
+                  if (!updRes.error) persistedCount++;
+                  else dbSaveError = updRes.error.message;
+                })
+              );
+            }
+          }
+        } catch (persistEx: any) {
+          dbSaveError = persistEx?.message || upsertErr.message;
+        }
       }
-
-      const asin = String(summary.asin || '').trim().toUpperCase();
-      const sku = String(item.sku || asin || '').trim();
-      const catItem = asin ? catalogByAsin.get(asin) : undefined;
-      const catSummary = Array.isArray(catItem?.summaries)
-        ? catItem.summaries.find((sm: any) => sm?.marketplaceId === marketplaceId) || catItem.summaries[0] || {}
-        : {};
-      const catImage = catItem?.images?.[0]?.images?.[0]?.link || '';
-      const imageUrl = String(summary.mainImage?.link || catImage || '');
-
-      return {
-        trader_id: dbTrader?.id || traderId || sellerId,
-        title: String(summary.itemName || catSummary.itemName || item?.attributes?.item_name?.[0]?.value || sku),
-        sku,
-        asin,
-        price: Number.isFinite(rawPrice) ? Math.round(rawPrice * 100) / 100 : 0,
-        stock: hasQty ? totalQty : null,
-        platform: 'amazon',
-        image: imageUrl,
-        image_url: imageUrl,
-        product_url: asin ? `https://www.${amazonDomain}/dp/${asin}` : '',
-        updated_at: nowIso,
-      };
-    });
-
-    // 4. Persist into Supabase products table if service key is available
-    if (supabaseAdmin && mappedProducts.length > 0) {
-      await supabaseAdmin.from('products').upsert(mappedProducts, { onConflict: 'trader_id,sku' });
     }
 
     if (supabaseAdmin && dbTrader?.id) {
@@ -1247,20 +1356,31 @@ Deno.serve(async (req: Request) => {
         .eq('id', dbTrader.id);
     }
 
+    const apiProducts = cleanDbProducts.map((p) => ({
+      ...p,
+      image: p.image_url,
+      imageUrl: p.image_url,
+    }));
+
     return new Response(
       JSON.stringify({
         success: true,
-        source: 'sp_api_live',
-        marketplaceId,
+        source: action === 'diagnose' ? 'sp_api_diagnostic' : 'sp_api_live',
+        marketplaceId: effectiveMarketplaceId,
         sellerId,
-        traderId: dbTrader?.id || traderId || sellerId,
+        traderId: targetTraderUuid,
         sigV4Signed: Boolean(awsAccessKeyId && awsSecretAccessKey),
-        count: mappedProducts.length,
-        total: mappedProducts.length,
-        message: `تم سحب ${mappedProducts.length} منتج بنجاح لمتجر التاجر من Amazon SP-API وحفظها في جدول products`,
+        count: apiProducts.length,
+        total: apiProducts.length,
+        persistedCount,
+        message:
+          apiProducts.length > 0
+            ? `تم سحب ${apiProducts.length} منتج حقيقي لمتجر التاجر من Amazon SP-API وحفظها في جدول products`
+            : 'تم الاتصال بـ Amazon SP-API بنجاح ولكن لا توجد منتجات مدرجة على هذا الحساب حالياً (0 منتجات).',
         partial: stoppedForDeadline,
         durationMs: Date.now() - functionStartMs,
-        products: mappedProducts,
+        products: apiProducts,
+        ...(dbSaveError ? { dbWarning: dbSaveError } : {}),
         ...(catalogErrors.length > 0 ? { catalogWarnings: catalogErrors } : {}),
       }),
       { status: 200, headers: rateLimitHeaders }

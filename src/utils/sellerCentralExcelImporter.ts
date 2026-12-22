@@ -2,6 +2,8 @@ import {
   supabase,
   supabaseClient,
   isDemoOrOrphanProduct,
+  isFakeDemoProductContent,
+  purgeFakeDemoProductsFromStorageAndDb,
   recordTraderLastSyncAt,
 } from '../lib/supabase';
 import { dataCache } from './dataCache';
@@ -3172,6 +3174,11 @@ export async function upsertImportedProductsToSupabase(
     throw new Error(EMPTY_FILE_ERROR_MESSAGE);
   }
 
+  const cleanRows = rows.filter((row) => !isFakeDemoProductContent(row));
+  if (cleanRows.length === 0) {
+    throw new Error('تم حظر استيراد المنتجات الوهمية أو التجريبية — يرجى سحب المنتجات الحقيقية من أمازون.');
+  }
+
   const nowIso = new Date().toISOString();
   const existingBySku = await fetchExistingTraderSkuMap(targetTraderId);
 
@@ -3186,7 +3193,7 @@ export async function upsertImportedProductsToSupabase(
   const updatedSnapshots: ImportUpdatedSnapshot[] = [];
   const itemsPreview: ImportHistoryItemDetail[] = [];
 
-  rows.forEach((row) => {
+  cleanRows.forEach((row) => {
     const skuKey = row.sku.trim().toUpperCase();
     const matched = existingBySku.get(skuKey);
 
@@ -3604,6 +3611,7 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
   traderObj?: any
 ): Promise<SpApiSyncOutcome> {
   checkClientImportRateLimit();
+  void purgeFakeDemoProductsFromStorageAndDb(supabaseClient);
   const settings = getAmazonSpApiSettings();
   const traderConn = getTraderAmazonConnection(traderObj || traderId);
   const fallbackConn =
@@ -3632,6 +3640,20 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
     traderId && traderId !== 'all' ? traderId : traderObj?.id
   );
 
+  const isKhaledTrader =
+    resolvedSellerId.toUpperCase() === 'A23IW2QPEITPWT' ||
+    String(traderId || '').trim().toUpperCase() === 'A23IW2QPEITPWT' ||
+    String(traderObj?.seller_id || '').trim().toUpperCase() === 'A23IW2QPEITPWT';
+
+  const explicitTraderMarketplace = String(traderObj?.marketplace_id || '').trim();
+  const resolvedMarketplaceId = explicitTraderMarketplace
+    ? explicitTraderMarketplace
+    : isKhaledTrader
+    ? settings.marketplaceId && settings.marketplaceId !== DEFAULT_MARKETPLACE_ID
+      ? settings.marketplaceId
+      : 'A2VIGQ35RCS4UG'
+    : settings.marketplaceId || DEFAULT_MARKETPLACE_ID;
+
   const useCustomKeys =
     settings.keyMode === 'custom' &&
     Boolean(settings.clientId.trim() && (settings.clientSecret.trim() || settings.hasClientSecret));
@@ -3657,7 +3679,7 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
         clientId: useCustomKeys ? settings.clientId.trim() : '',
         clientSecret: useCustomKeys ? settings.clientSecret.trim() : '',
         applicationId: useCustomKeys ? (settings.applicationId || '').trim() : '',
-        marketplaceId: settings.marketplaceId || DEFAULT_MARKETPLACE_ID,
+        marketplaceId: resolvedMarketplaceId,
         region: settings.region || 'eu-west-1',
       }),
     });
@@ -3698,29 +3720,31 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
 
       const pulledProducts = Array.isArray(data?.products) ? data.products : [];
       if (pulledProducts.length > 0) {
-        const normalized: SellerCentralImportedRow[] = pulledProducts.map((it: any) => {
-          const asin = String(it?.asin || '').trim().toUpperCase();
-          const sku = String(it?.sku || asin || '').trim();
-          const priceNum = Number(it?.price ?? it?.merchantPrice ?? 0);
-          const rawStock = it?.stock ?? it?.stockQuantity ?? it?.quantity;
-          const stockNum =
-            rawStock === null || rawStock === undefined || rawStock === ''
-              ? null
-              : Number(rawStock);
-          return {
-            title: String(it?.title || sku || asin).trim(),
-            sku,
-            asin,
-            price: Number.isFinite(priceNum) ? Math.round(priceNum * 100) / 100 : 0,
-            stock: stockNum !== null && Number.isFinite(stockNum) ? Math.round(stockNum) : null,
-            image_url: String(it?.image_url || it?.imageUrl || buildAmazonAsinImageUrl(asin) || '').trim(),
-            product_url: String(it?.product_url || (asin ? `https://www.amazon.eg/dp/${asin}` : '')).trim(),
-            status: String(it?.status || 'active'),
-            condition: String(it?.condition || 'New'),
-            platform: 'amazon',
-            trader_id: targetTraderId,
-          };
-        }).filter((row: SellerCentralImportedRow) => Boolean(row.sku));
+        const normalized: SellerCentralImportedRow[] = pulledProducts
+          .map((it: any) => {
+            const asin = String(it?.asin || '').trim().toUpperCase();
+            const sku = String(it?.sku || asin || '').trim();
+            const priceNum = Number(it?.price ?? it?.merchantPrice ?? 0);
+            const rawStock = it?.stock ?? it?.stockQuantity ?? it?.quantity;
+            const stockNum =
+              rawStock === null || rawStock === undefined || rawStock === ''
+                ? null
+                : Number(rawStock);
+            return {
+              title: String(it?.title || sku || asin).trim(),
+              sku,
+              asin,
+              price: Number.isFinite(priceNum) ? Math.round(priceNum * 100) / 100 : 0,
+              stock: stockNum !== null && Number.isFinite(stockNum) ? Math.round(stockNum) : null,
+              image_url: String(it?.image_url || it?.imageUrl || buildAmazonAsinImageUrl(asin) || '').trim(),
+              product_url: String(it?.product_url || (asin ? `https://www.amazon.eg/dp/${asin}` : '')).trim(),
+              status: String(it?.status || 'active'),
+              condition: String(it?.condition || 'New'),
+              platform: 'amazon',
+              trader_id: targetTraderId,
+            };
+          })
+          .filter((row: SellerCentralImportedRow) => Boolean(row.sku) && !isFakeDemoProductContent(row));
 
         if (normalized.length > 0) {
           const summary = await upsertImportedProductsToSupabase(normalized, targetTraderId, 0, {
@@ -3741,7 +3765,7 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
 
       return {
         success: true,
-        message: data?.message || 'تم الاتصال بـ Amazon SP-API بنجاح ولكن لا توجد منتجات مدرجة على هذا الحساب حالياً (0 منتجات).',
+        message: data?.message || 'لا توجد منتجات بعد - اسحب من أمازون',
         total: 0,
         newCount: 0,
         updatedCount: 0,
@@ -3772,7 +3796,7 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
           clientSecret: useCustomKeys ? settings.clientSecret.trim() : '',
           applicationId: useCustomKeys ? (settings.applicationId || '').trim() : '',
           sellerId: resolvedSellerId,
-          marketplaceId: settings.marketplaceId || DEFAULT_MARKETPLACE_ID,
+          marketplaceId: resolvedMarketplaceId,
           region: settings.region || 'eu-west-1',
           traderId: targetTraderId,
         },
@@ -3800,7 +3824,7 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
         const normalized = mapRawSheetRowsToProducts(edgeProducts, {
           traderId: targetTraderId,
           platform: 'amazon',
-        });
+        }).filter((row) => !isFakeDemoProductContent(row));
         if (normalized.length > 0) {
           const summary = await upsertImportedProductsToSupabase(normalized, targetTraderId, 0, {
             fileName: 'amazon-sp-api-sync',
@@ -3820,7 +3844,7 @@ export async function invokeAmazonSpApiSyncEdgeFunction(
 
       return {
         success: true,
-        message: data?.message || 'تم الاتصال بـ Amazon SP-API بنجاح ولكن لا توجد منتجات مدرجة على هذا الحساب حالياً.',
+        message: data?.message || 'لا توجد منتجات بعد - اسحب من أمازون',
         total: Number(data?.total || 0),
         newCount: Number(data?.newCount || 0),
         updatedCount: Number(data?.updatedCount || 0),

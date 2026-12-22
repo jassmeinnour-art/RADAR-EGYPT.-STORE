@@ -136,6 +136,8 @@ vi.mock('../lib/supabase', () => {
     },
     supabaseClient: null,
     isDemoOrOrphanProduct: vi.fn(() => false),
+    isFakeDemoProductContent: vi.fn(() => false),
+    purgeFakeDemoProductsFromStorageAndDb: vi.fn(async () => undefined),
     recordTraderLastSyncAt: vi.fn(async () => new Date().toISOString()),
   };
 });

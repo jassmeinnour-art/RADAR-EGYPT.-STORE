@@ -1475,126 +1475,20 @@ export const PriceAlertManager: React.FC<PriceAlertManagerProps> = ({
             {/* Column 2: Provider & Auto-Alert Rules (5 cols) */}
             <div className="lg:col-span-5 space-y-5">
               
-              {/* Provider Selection */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <h4 className="text-xs font-black text-slate-900 flex items-center gap-2">
-                  <Key className="w-4 h-4 text-emerald-600" />
-                  <span>طريقة الربط ومزود الخدمة (Provider Mode)</span>
-                </h4>
-
-                <div className="space-y-2">
-                  <label className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${
-                    waConfig.provider === 'wa_link'
-                      ? 'bg-emerald-50/80 border-emerald-500 text-emerald-950 font-bold'
-                      : 'bg-white border-slate-200 text-slate-700'
-                  }`}>
-                    <input
-                      type="radio"
-                      name="wa_provider"
-                      checked={waConfig.provider === 'wa_link'}
-                      onChange={() => handleUpdateWaConfig({ provider: 'wa_link' })}
-                      className="mt-0.5 accent-emerald-600"
-                    />
-                    <div className="text-xs">
-                      <span className="block font-black">الرابط الفوري المباشر (Direct WhatsApp Link)</span>
-                      <span className="text-[10px] text-slate-500 font-normal block mt-0.5">
-                        يعمل فوراً بدون مفاتيح أو اشتراكات، يفتح واتساب ويب أو التطبيق برسائل منسقة بنقرة زر
-                      </span>
-                    </div>
-                  </label>
-
-                  <label className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${
-                    waConfig.provider === 'cloud_api'
-                      ? 'bg-emerald-50/80 border-emerald-500 text-emerald-950 font-bold'
-                      : 'bg-white border-slate-200 text-slate-700'
-                  }`}>
-                    <input
-                      type="radio"
-                      name="wa_provider"
-                      checked={waConfig.provider === 'cloud_api'}
-                      onChange={() => handleUpdateWaConfig({ provider: 'cloud_api' })}
-                      className="mt-0.5 accent-emerald-600"
-                    />
-                    <div className="text-xs">
-                      <span className="block font-black">Meta WhatsApp Cloud API (الربط السحابي الرسمي)</span>
-                      <span className="text-[10px] text-slate-500 font-normal block mt-0.5">
-                        إرسال صامت وتلقائي 100% في الخلفية عبر واجهة برمجة تطبيقات ميتا الرسمية
-                      </span>
-                    </div>
-                  </label>
-
-                  <label className={`p-3 rounded-xl border flex items-start gap-3 cursor-pointer transition ${
-                    waConfig.provider === 'ultramsg'
-                      ? 'bg-emerald-50/80 border-emerald-500 text-emerald-950 font-bold'
-                      : 'bg-white border-slate-200 text-slate-700'
-                  }`}>
-                    <input
-                      type="radio"
-                      name="wa_provider"
-                      checked={waConfig.provider === 'ultramsg'}
-                      onChange={() => handleUpdateWaConfig({ provider: 'ultramsg' })}
-                      className="mt-0.5 accent-emerald-600"
-                    />
-                    <div className="text-xs">
-                      <span className="block font-black">بوابة UltraMsg / Green API (Gateway)</span>
-                      <span className="text-[10px] text-slate-500 font-normal block mt-0.5">
-                        إرسال عبر وسيط واتساب مستقل باستخدام Instance ID والتوكن
-                      </span>
-                    </div>
-                  </label>
+              {/* Server-Managed WhatsApp Status (No Secret Inputs in UI) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-black text-slate-900 flex items-center gap-2">
+                    <Key className="w-4 h-4 text-slate-500" />
+                    <span>حالة بوابة واتساب (اختيارية)</span>
+                  </h4>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-200 text-slate-700">
+                    واتساب غير مفعّل
+                  </span>
                 </div>
-
-                {/* Cloud API Inputs */}
-                {waConfig.provider === 'cloud_api' && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200 animate-fadeIn">
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-600 block mb-0.5">Phone Number ID:</label>
-                      <input
-                        type="text"
-                        value={waConfig.cloudApiPhoneId || ''}
-                        onChange={(e) => handleUpdateWaConfig({ cloudApiPhoneId: e.target.value })}
-                        placeholder="10092837465..."
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-600 block mb-0.5">System User Access Token:</label>
-                      <input
-                        type="password"
-                        value={waConfig.cloudApiToken || ''}
-                        onChange={(e) => handleUpdateWaConfig({ cloudApiToken: e.target.value })}
-                        placeholder="EAABwz..."
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* UltraMsg Inputs */}
-                {waConfig.provider === 'ultramsg' && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200 animate-fadeIn">
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-600 block mb-0.5">Instance ID:</label>
-                      <input
-                        type="text"
-                        value={waConfig.ultramsgInstanceId || ''}
-                        onChange={(e) => handleUpdateWaConfig({ ultramsgInstanceId: e.target.value })}
-                        placeholder="instance12345"
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-600 block mb-0.5">UltraMsg Token:</label>
-                      <input
-                        type="password"
-                        value={waConfig.ultramsgToken || ''}
-                        onChange={(e) => handleUpdateWaConfig({ ultramsgToken: e.target.value })}
-                        placeholder="tok_abc123..."
-                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-                )}
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  الإرسال التلقائي عبر واتساب اختياري بالكامل ولا يؤثر على عمل التطبيق أو خاصية البحث بالصورة عن المنافسين. أي مفاتيح سرية مستقبلًا تُحفظ في Supabase Secrets أو إعدادات السيرفر فقط ولا يتم إدخالها داخل واجهة التطبيق.
+                </p>
               </div>
 
               {/* Auto-Alert Trigger Settings */}
