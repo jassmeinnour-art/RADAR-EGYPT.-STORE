@@ -54,6 +54,11 @@ vi.mock('../lib/supabase', () => ({
     ]),
   },
   getActiveSupabaseSession: vi.fn().mockResolvedValue(null),
+  getSupabaseSyncConfig: vi.fn().mockReturnValue({
+    url: '',
+    anonKey: '',
+    accessToken: null,
+  }),
 }));
 
 vi.mock('../utils/sellerCentralExcelImporter', () => ({
@@ -291,4 +296,29 @@ describe('ImageCompetitorSearchPage UI', () => {
       })
     );
   });
+
+  it('returns clear diagnostic Arabic error when backend returns HTTP 405', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('<html>Method Not Allowed</html>', {
+        status: 405,
+        headers: { 'Content-Type': 'text/html' },
+      })
+    );
+
+    const res = await imgHelper.invokeImageCompetitorApi({
+      action: 'analyze',
+      imageDataUrl: 'data:image/jpeg;base64,AAAA',
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/image-competitor-search',
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(res.success).toBe(false);
+    expect(res.code).toBe('HTTP_405');
+    expect(res.error).toContain('405');
+    expect(res.error).toContain('image-competitor-search');
+    fetchSpy.mockRestore();
+  });
 });
+

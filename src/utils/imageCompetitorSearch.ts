@@ -1,4 +1,10 @@
-import { supabase, supabaseClient, isSupabaseConfigured, getActiveSupabaseSession } from '../lib/supabase';
+import {
+  supabase,
+  supabaseClient,
+  isSupabaseConfigured,
+  getActiveSupabaseSession,
+  getSupabaseSyncConfig,
+} from '../lib/supabase';
 import { saveCompetitorPricesLocally } from './sellerCentralExcelImporter';
 import { getUserTrialStatus } from './userTrial';
 
@@ -340,6 +346,74 @@ export function getImageSearchQuotaStatus(params: {
   };
 }
 
+async function extractEdgeFunctionError(error: any): Promise<{
+  status: number | null;
+  code?: string;
+  message: string;
+  shouldFallbackToServerApi: boolean;
+}> {
+  const errName = String(error?.name || '');
+  const rawMsg = String(error?.message || '').trim();
+  const ctx = error?.context;
+  const status = typeof ctx?.status === 'number' ? ctx.status : null;
+
+  let bodyJson: Record<string, any> | null = null;
+  let bodyText = '';
+
+  if (ctx && typeof ctx.clone === 'function') {
+    const cloned = ctx.clone();
+    try {
+      bodyJson = (await cloned.json()) as Record<string, any>;
+    } catch {
+      try {
+        bodyText = (await ctx.clone().text()).trim();
+      } catch {
+        // ignore body read error
+      }
+    }
+  } else if (ctx && typeof ctx.text === 'function') {
+    try {
+      bodyText = (await ctx.text()).trim();
+      if (bodyText.startsWith('{')) {
+        bodyJson = JSON.parse(bodyText);
+      }
+    } catch {
+      // ignore body read error
+    }
+  }
+
+  const serverError = String(
+    bodyJson?.error || bodyJson?.message || bodyJson?.msg || ''
+  ).trim();
+  const serverCode = bodyJson?.code ? String(bodyJson.code) : undefined;
+
+  // Fallback to Express backend only when the Edge Function is genuinely unavailable
+  // (not deployed / 404 / network / CORS / relay error)
+  const isNotFound =
+    status === 404 ||
+    serverCode === 'NOT_FOUND' ||
+    /not[_\s-]*found|requested function was not found/i.test(`${serverError} ${bodyText} ${rawMsg}`);
+  const isNetworkOrRelay =
+    errName === 'FunctionsFetchError' ||
+    errName === 'FunctionsRelayError' ||
+    /failed to send a request to the edge function|failed to fetch|networkerror/i.test(rawMsg);
+
+  const shouldFallbackToServerApi = isNotFound || isNetworkOrRelay;
+
+  const message =
+    serverError ||
+    (bodyText && !bodyText.startsWith('<') ? bodyText.slice(0, 260) : '') ||
+    rawMsg ||
+    (status ? `HTTP ${status}` : 'خطأ غير معروف أثناء الاتصال بـ Edge Function');
+
+  return {
+    status,
+    code: serverCode,
+    message,
+    shouldFallbackToServerApi,
+  };
+}
+
 export async function invokeImageCompetitorApi(payload: {
   action: 'analyze' | 'search' | 'search_keywords';
   imageDataUrl?: string;
@@ -349,26 +423,61 @@ export async function invokeImageCompetitorApi(payload: {
   productId?: string | null;
   persist?: boolean;
 }): Promise<ImageCompetitorSearchResponse> {
-  // 1. Try Supabase Edge Function `image-competitor-search` first when configured
+  let edgeFailureNote = '';
+
+  // 1. Primary path: Supabase Edge Function `image-competitor-search` (POST JSON Base64)
   if (isSupabaseConfigured && supabaseClient) {
     try {
+      const cfg = typeof getSupabaseSyncConfig === 'function' ? getSupabaseSyncConfig() : { url: '', anonKey: '', accessToken: null };
+      const session = await getActiveSupabaseSession(1200).catch(() => null);
+      const bearerToken = session?.access_token || cfg.accessToken || cfg.anonKey || '';
+      const edgeHeaders: Record<string, string> = {};
+      if (cfg.anonKey) {
+        edgeHeaders.apikey = cfg.anonKey;
+      }
+      if (bearerToken) {
+        edgeHeaders.Authorization = `Bearer ${bearerToken}`;
+      }
+
       const { data, error } = await supabaseClient.functions.invoke(
         'image-competitor-search',
-        { body: payload }
+        {
+          method: 'POST',
+          body: payload,
+          headers: Object.keys(edgeHeaders).length > 0 ? edgeHeaders : undefined,
+        }
       );
+
       if (!error && data && typeof data === 'object') {
         return data as ImageCompetitorSearchResponse;
       }
-      // If the edge function returned a structured 4xx quota/validation error, surface it directly
+
       if (data && (data.code === 'TRIAL_EXPIRED' || data.code === 'TRIAL_LIMIT_REACHED')) {
         return data as ImageCompetitorSearchResponse;
       }
-    } catch {
-      // Edge function not deployed or temporarily unreachable — fall back to backend API route
+
+      if (error) {
+        const details = await extractEdgeFunctionError(error);
+        // Surface real Edge Function responses (400/401/403/422/429/500) directly
+        if (!details.shouldFallbackToServerApi) {
+          return {
+            success: false,
+            code: details.code || (details.status ? `EDGE_HTTP_${details.status}` : 'EDGE_ERROR'),
+            error: `خطأ من دالة البحث بالصورة (image-competitor-search${
+              details.status ? ` — HTTP ${details.status}` : ''
+            }): ${details.message}`,
+          };
+        }
+        edgeFailureNote = `الدالة image-competitor-search غير متاحة على Supabase (${
+          details.status ? `HTTP ${details.status} — ` : ''
+        }${details.message})`;
+      }
+    } catch (err: any) {
+      edgeFailureNote = `تعذر الاتصال بـ Supabase Edge Function (${err?.message || 'network error'})`;
     }
   }
 
-  // 2. Express backend route `/api/image-competitor-search`
+  // 2. Backend fallback route `/api/image-competitor-search`
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -381,21 +490,51 @@ export async function invokeImageCompetitorApi(payload: {
     // proceed without bearer header when local preview session is active
   }
 
-  const resp = await fetch('/api/image-competitor-search', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  try {
+    const resp = await fetch('/api/image-competitor-search', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
 
-  const json = (await resp.json().catch(() => ({}))) as ImageCompetitorSearchResponse;
-  if (!resp.ok && !json.success) {
+    const contentType = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+    const isJson = contentType.includes('application/json');
+    const json = (
+      isJson ? await resp.json().catch(() => ({})) : await resp.json().catch(() => ({}))
+    ) as ImageCompetitorSearchResponse;
+
+    if (!resp.ok && !json.success) {
+      if (resp.status === 405) {
+        const detail = edgeFailureNote
+          ? `${edgeFailureNote}. كما أن المسار البديل /api/image-competitor-search غير مفعّل للاستقبال بطريقة POST على هذا الاستضافة (HTTP 405).`
+          : 'المسار /api/image-competitor-search أعاد HTTP 405 (طريقة POST غير مقبولة). يرجى نشر الدالة image-competitor-search على Supabase وتفعيل متغيرات VITE_SUPABASE_URL وVITE_SUPABASE_ANON_KEY أو تشغيل الخادم server.ts.';
+        return {
+          success: false,
+          code: 'HTTP_405',
+          error: detail,
+        };
+      }
+      const fallbackError =
+        json.error ||
+        (edgeFailureNote
+          ? `${edgeFailureNote} — كما فشل المسار البديل /api/image-competitor-search (HTTP ${resp.status}).`
+          : `فشل الاتصال بخدمة البحث بالصورة (HTTP ${resp.status}).`);
+      return {
+        success: false,
+        code: json.code || `HTTP_${resp.status}`,
+        error: fallbackError,
+      };
+    }
+    return json;
+  } catch (err: any) {
     return {
       success: false,
-      code: json.code,
-      error: json.error || `فشل الاتصال بخدمة البحث بالصورة (HTTP ${resp.status}).`,
+      code: 'NETWORK_ERROR',
+      error: edgeFailureNote
+        ? `${edgeFailureNote} — وتعذر الاتصال بالمسار البديل /api/image-competitor-search (${err?.message || 'خطأ شبكة'}).`
+        : `تعذر الاتصال بخدمة البحث بالصورة: ${err?.message || 'خطأ شبكة'}.`,
     };
   }
-  return json;
 }
 
 export function filterAndSortItems(

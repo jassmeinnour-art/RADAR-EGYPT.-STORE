@@ -1,3 +1,7 @@
 # Supabase CLI Function Configuration
 [functions.amazon-sp-api-sync]
 verify_jwt = false
+
+[functions.image-competitor-search]
+verify_jwt = false
+

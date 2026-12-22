@@ -737,16 +737,87 @@ async function searchJumiaEgypt(
   }
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
   if (req.method !== 'POST') {
-    return jsonResponse({ success: false, error: 'Method not allowed' }, 405);
+    return jsonResponse(
+      {
+        success: false,
+        code: 'METHOD_NOT_ALLOWED',
+        error: `طريقة الطلب غير مدعومة (${req.method}). استخدم POST أو OPTIONS فقط.`,
+      },
+      405
+    );
   }
 
   try {
-    const body = await req.json().catch(() => ({}));
+    const contentType = String(req.headers.get('content-type') || '').toLowerCase();
+    let body: Record<string, any> = {};
+    let uploadedFormMime = '';
+
+    if (contentType.includes('multipart/form-data')) {
+      const formData = await req.formData();
+      body = {
+        action: String(formData.get('action') || 'search').trim(),
+        traderId: formData.get('traderId') ? String(formData.get('traderId')).trim() : null,
+        productId: formData.get('productId') ? String(formData.get('productId')).trim() : null,
+        persist: formData.get('persist') === 'false' ? false : true,
+      };
+      const rawKeywords = formData.get('keywords');
+      if (typeof rawKeywords === 'string' && rawKeywords.trim()) {
+        try {
+          const parsedKw = JSON.parse(rawKeywords);
+          if (Array.isArray(parsedKw)) body.keywords = parsedKw;
+        } catch {
+          body.keywords = rawKeywords.split(',').map((k) => k.trim()).filter(Boolean);
+        }
+      }
+      const rawRecognized = formData.get('recognizedProduct');
+      if (typeof rawRecognized === 'string' && rawRecognized.trim()) {
+        try {
+          body.recognizedProduct = JSON.parse(rawRecognized);
+        } catch {
+          // ignore malformed optional JSON
+        }
+      }
+      const rawImageDataUrl = formData.get('imageDataUrl');
+      const fileField = formData.get('image') || formData.get('file');
+      if (typeof rawImageDataUrl === 'string' && rawImageDataUrl.trim()) {
+        body.imageDataUrl = rawImageDataUrl.trim();
+      } else if (fileField instanceof File) {
+        if (fileField.size > MAX_IMAGE_BYTES) {
+          return jsonResponse(
+            { success: false, error: 'حجم الصورة يتجاوز الحد المسموح (10MB).' },
+            400
+          );
+        }
+        const rawMime = String(fileField.type || 'image/jpeg').toLowerCase();
+        uploadedFormMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+        if (!ALLOWED_MIME_TYPES.has(uploadedFormMime)) {
+          return jsonResponse(
+            { success: false, error: 'صيغة الصورة غير مدعومة. الصيغ المسموحة: JPG, PNG, WEBP.' },
+            400
+          );
+        }
+        const buf = new Uint8Array(await fileField.arrayBuffer());
+        body.imageDataUrl = `data:${uploadedFormMime};base64,${bytesToBase64(buf)}`;
+      }
+    } else {
+      body = await req.json().catch(() => ({}));
+    }
+
     const action = String(body?.action || 'search').trim();
     const imageDataUrl = String(body?.imageDataUrl || '').trim();
     const traderId = body?.traderId ? String(body.traderId).trim() : null;
