@@ -64,6 +64,12 @@ import {
   requestBrowserPermissionOnFirstAlertActivation,
 } from '../services/notificationChannelPreferences';
 import {
+  fetchWhatsAppGatewayStatus,
+  sanitizeWhatsAppDeepLink,
+  sendTestWatchlistWhatsAppAlert,
+  WhatsAppGatewayStatus,
+} from '../services/whatsappService';
+import {
   getWebNotificationPermission,
   sendNativeWebNotification,
 } from '../services/watchlistNotificationService';
@@ -138,6 +144,21 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
   const [channelPrefs, setChannelPrefs] = useState<AccountNotificationChannelPrefs>(() =>
     getAccountNotificationChannelPrefs()
   );
+  const [waGatewayStatus, setWaGatewayStatus] = useState<WhatsAppGatewayStatus | null>(null);
+  const [isTestingWhatsApp, setIsTestingWhatsApp] = useState(false);
+  const [waTestDeepLink, setWaTestDeepLink] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let active = true;
+    fetchWhatsAppGatewayStatus()
+      .then((status) => {
+        if (active) setWaGatewayStatus(status);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [browserPermission, setBrowserPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getWebNotificationPermission()
   );
@@ -1033,6 +1054,61 @@ export const AccountSettingsPage: React.FC<AccountSettingsPageProps> = ({
                 className="w-full h-10 px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono text-white text-left focus:outline-none focus:border-sky-400"
               />
             </div>
+
+            <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span
+                className={`px-2 py-0.5 rounded-full font-bold border ${
+                  waGatewayStatus?.configured
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {waGatewayStatus?.configured
+                  ? `بوابة واتساب متصلة (${waGatewayStatus.provider})`
+                  : 'واتساب غير مفعّل'}
+              </span>
+              <button
+                type="button"
+                disabled={isTestingWhatsApp || !waGatewayStatus?.configured}
+                onClick={async () => {
+                  setIsTestingWhatsApp(true);
+                  try {
+                    const res = await sendTestWatchlistWhatsAppAlert(
+                      channelPrefs.whatsappPhone,
+                      profile?.displayName || 'التاجر'
+                    );
+                    setWaTestDeepLink(sanitizeWhatsAppDeepLink(res.deepLink));
+                    const msg = res.serverMessage || 'واتساب غير مفعّل';
+                    setStatusMessage(msg);
+                    onShowToast?.(msg);
+                  } finally {
+                    setIsTestingWhatsApp(false);
+                  }
+                }}
+                className={`h-8 px-3 rounded-lg font-bold transition ${
+                  waGatewayStatus?.configured
+                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                {isTestingWhatsApp ? 'جاري الاختبار...' : 'تجربة إرسال واتساب'}
+              </button>
+            </div>
+            {!waGatewayStatus?.configured && (
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                واتساب اختياري بالكامل ولا يؤثر على عمل التطبيق أو البحث بالصورة عن المنافسين. عند الرغبة في التفعيل مستقبلاً تُضاف المفاتيح في Supabase Secrets أو إعدادات السيرفر فقط.
+              </p>
+            )}
+            {waTestDeepLink && !waGatewayStatus?.configured && (
+              <a
+                href={waTestDeepLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-block text-[11px] font-bold text-emerald-300 hover:text-emerald-200 underline"
+              >
+                فتح رسالة الاختبار مباشرة في واتساب
+              </a>
+            )}
           </div>
 
           {/* Browser Notification Switch & Permission */}

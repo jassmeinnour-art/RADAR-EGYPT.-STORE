@@ -10,7 +10,12 @@ import {
   saveAccountNotificationChannelPrefs,
   requestBrowserPermissionOnFirstAlertActivation,
 } from './notificationChannelPreferences';
-import { dispatchBackgroundWhatsAppAlert } from './whatsappService';
+import {
+  dispatchBackgroundWhatsAppAlert,
+  sanitizeWhatsAppDeepLink,
+  WatchlistWhatsAppDeliveryStatus,
+} from './whatsappService';
+import { getCompetitorPricesStorageKey } from '../utils/sellerCentralExcelImporter';
 
 export {
   getAccountNotificationChannelPrefs,
@@ -33,6 +38,12 @@ export interface WatchlistPriceNotificationLog {
   timestamp: string;
   isRead: boolean;
   currency: string;
+  recommendedPrice?: number;
+  inAppSent?: boolean;
+  browserPushSent?: boolean;
+  whatsappStatus?: WatchlistWhatsAppDeliveryStatus;
+  whatsappDeepLink?: string;
+  whatsappMessage?: string;
 }
 
 export type SharpPriceChangeLevel = 'sensitive' | 'sharp' | 'very_sharp' | 'extreme' | 'custom';
@@ -420,7 +431,7 @@ export function updateWatchlistProductPriceAlertConfig(
       enabled: Boolean(item.priceAlertEnabled),
       targetCompetitorName: 'any',
       linkedRuleId: defaultRuleId,
-      notifyChannels: { inApp: true, browserPush: true, sound: true },
+      notifyChannels: { inApp: true, browserPush: true, sound: true, whatsapp: true },
     };
 
     const nextEnabled =
@@ -437,6 +448,7 @@ export function updateWatchlistProductPriceAlertConfig(
         inApp: true,
         browserPush: true,
         sound: true,
+        whatsapp: true,
         ...(prevConfig.notifyChannels || {}),
         ...(partialConfig.notifyChannels || {}),
       },
@@ -669,6 +681,10 @@ export interface PricingEngineAlertEvaluationResult {
     browserPush: boolean;
     whatsapp: boolean;
   };
+  whatsappStatus?: WatchlistWhatsAppDeliveryStatus;
+  whatsappDeepLink?: string;
+  whatsappConfigured?: boolean;
+  whatsappMessage?: string;
 }
 
 /**
@@ -873,26 +889,12 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
   });
   saveStoredWatchlist(updatedList);
 
-  // Record log entry
-  recordWatchlistNotificationLog({
-    productId: item.productId,
-    productTitle: item.product.title,
-    productImage: item.product.imageUrl,
-    oldPrice,
-    newPrice,
-    priceDiff: Math.abs(diff),
-    percentChange,
-    trend: isDrop ? 'down' : 'up',
-    competitorName,
-    platformName,
-    currency,
-  });
-
   const directionArrow = isDrop ? '📉 انخفاض' : '📈 ارتفاع';
   const instantMessage = `${directionArrow} سعر [${item.product.title}] لدى المنافس (${competitorName}) من ${oldPrice.toLocaleString()} إلى ${newPrice.toLocaleString()} ${currency} (${isDrop ? '-' : '+'}${percentChange}%) • قاعدة "${ruleTitle}" تقترح تسعيرك عند ${recommendedPrice.toLocaleString()} ${currency}`;
 
   // Persist in-app & Supabase notification so Header bell updates immediately
   const shouldNotifyInApp = config?.notifyChannels?.inApp !== false;
+  let inAppSent = false;
   if (shouldNotifyInApp) {
     try {
       await multiTenantDb.addNotification({
@@ -900,6 +902,7 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
         severity: 'urgent',
         message: instantMessage,
       });
+      inAppSent = true;
     } catch {
       // safe non-blocking
     }
@@ -909,10 +912,15 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
   const channelPrefs = getAccountNotificationChannelPrefs();
   const shouldDispatchBrowserPush =
     channelPrefs.browserNotificationsEnabled && config?.notifyChannels?.browserPush !== false;
-  const shouldDispatchWhatsApp = channelPrefs.whatsappEnabled;
+  const shouldDispatchWhatsApp =
+    channelPrefs.whatsappEnabled && config?.notifyChannels?.whatsapp !== false;
 
-  // Dispatch WhatsApp Alert if enabled in Account Settings
+  // Dispatch WhatsApp Alert via server-side gateway proxy if enabled
   let whatsappDispatched = false;
+  let whatsappStatus: WatchlistWhatsAppDeliveryStatus = 'disabled';
+  let whatsappDeepLink: string | undefined;
+  let whatsappConfigured = false;
+  let whatsappMessage: string | undefined;
   if (shouldDispatchWhatsApp) {
     try {
       const waRes = await dispatchBackgroundWhatsAppAlert({
@@ -921,6 +929,9 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
         platformName,
         competitorName,
         competitorNewPrice: newPrice,
+        oldPrice,
+        percentChange,
+        trend: isDrop ? 'down' : 'up',
         targetPrice: item.targetAlertPrice || oldPrice,
         currentMerchantPrice: myCurrentPrice,
         currency,
@@ -929,8 +940,12 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
         overridePhone: channelPrefs.whatsappPhone,
       });
       whatsappDispatched = waRes.dispatched;
+      whatsappStatus = waRes.status;
+      whatsappDeepLink = sanitizeWhatsAppDeepLink(waRes.deepLink);
+      whatsappConfigured = waRes.configured;
+      whatsappMessage = waRes.serverMessage;
     } catch {
-      // non-blocking
+      whatsappStatus = 'failed';
     }
   }
 
@@ -956,6 +971,27 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
     });
   }
 
+  // Record log entry with truthful per-channel delivery outcomes
+  recordWatchlistNotificationLog({
+    productId: item.productId,
+    productTitle: item.product.title,
+    productImage: item.product.imageUrl,
+    oldPrice,
+    newPrice,
+    priceDiff: Math.abs(diff),
+    percentChange,
+    trend: isDrop ? 'down' : 'up',
+    competitorName,
+    platformName,
+    currency,
+    recommendedPrice,
+    inAppSent,
+    browserPushSent: pushDispatched,
+    whatsappStatus,
+    whatsappDeepLink,
+    whatsappMessage,
+  });
+
   // Emit live window event for instant UI feedback & toast
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
@@ -974,8 +1010,12 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
           recommendedPrice,
           actionTakenAr: actionSummary,
           message: instantMessage,
+          whatsappStatus,
+          whatsappDeepLink,
+          whatsappConfigured,
+          whatsappMessage,
           channelsDispatched: {
-            inApp: shouldNotifyInApp,
+            inApp: inAppSent || shouldNotifyInApp,
             browserPush: pushDispatched,
             whatsapp: whatsappDispatched,
           },
@@ -993,8 +1033,12 @@ export async function evaluateCompetitorPriceAgainstPricingEngine(params: {
     recommendedPrice,
     ruleTitle,
     actionTakenAr: actionSummary || (pushDispatched ? 'تم الإشعار' : ''),
+    whatsappStatus,
+    whatsappDeepLink,
+    whatsappConfigured,
+    whatsappMessage,
     channelsDispatched: {
-      inApp: shouldNotifyInApp,
+      inApp: inAppSent || shouldNotifyInApp,
       browserPush: pushDispatched,
       whatsapp: whatsappDispatched,
     },
@@ -1113,7 +1157,84 @@ export async function notifyWatchlistPriceChange(params: {
   });
   saveStoredWatchlist(updatedList);
 
-  // Record into persistent notification logs
+  // Construct Web Push & In-App Notification Message highlighting the sharp price move
+  const title = isDrop
+    ? `🚨 هبوط حاد (${percentChange}%-): ${item.product.title.slice(0, 36)}`
+    : `🚨 قفزة سعرية (${percentChange}%+): ${item.product.title.slice(0, 36)}`;
+
+  const body = isDrop
+    ? `تغير حاد لدى [${competitorName}] (${platformName}): هبط السعر من ${oldPrice.toLocaleString()} إلى ${newPrice.toLocaleString()} ${currency} (انخفاض ${percentChange}%). اضغط للمراجعة!`
+    : `تغير حاد لدى [${competitorName}] (${platformName}): ارتفع السعر من ${oldPrice.toLocaleString()} إلى ${newPrice.toLocaleString()} ${currency} (+${percentChange}%). فرصة لرفع هامش ربحك!`;
+
+  let inAppSent = false;
+  if (item.priceAlertConfig?.notifyChannels?.inApp !== false) {
+    try {
+      await multiTenantDb.addNotification({
+        type: 'price_alert',
+        severity: 'urgent',
+        message: `${title} — ${body}`,
+      });
+      inAppSent = true;
+    } catch {}
+  }
+
+  const channelPrefs = getAccountNotificationChannelPrefs();
+  const shouldDispatchWhatsApp =
+    channelPrefs.whatsappEnabled && item.priceAlertConfig?.notifyChannels?.whatsapp !== false;
+
+  // Trigger WhatsApp alert via server-side gateway proxy if enabled
+  let whatsappDispatched = false;
+  let whatsappStatus: WatchlistWhatsAppDeliveryStatus = 'disabled';
+  let whatsappDeepLink: string | undefined;
+  let whatsappConfigured = false;
+  let whatsappMessage: string | undefined;
+  if (shouldDispatchWhatsApp) {
+    try {
+      const waRes = await dispatchBackgroundWhatsAppAlert({
+        productTitle: item.product.title,
+        sku: item.product.sku,
+        platformName,
+        competitorName,
+        competitorNewPrice: newPrice,
+        oldPrice,
+        percentChange,
+        trend: isDrop ? 'down' : 'up',
+        targetPrice: item.targetAlertPrice || oldPrice,
+        currentMerchantPrice: item.product?.suggestedRetailPrice || oldPrice,
+        currency,
+        productId: item.productId,
+        overridePhone: channelPrefs.whatsappPhone,
+      });
+      whatsappDispatched = waRes.dispatched;
+      whatsappStatus = waRes.status;
+      whatsappDeepLink = sanitizeWhatsAppDeepLink(waRes.deepLink);
+      whatsappConfigured = waRes.configured;
+      whatsappMessage = waRes.serverMessage;
+    } catch {
+      whatsappStatus = 'failed';
+    }
+  }
+
+  // Trigger Native Web Notification API if enabled in Account Settings
+  const dispatched =
+    channelPrefs.browserNotificationsEnabled &&
+    item.priceAlertConfig?.notifyChannels?.browserPush !== false
+      ? await sendNativeWebNotification({
+          title,
+          body,
+          icon: item.product.imageUrl || '/pwa-192x192.png',
+          tag: `wl-price-${item.productId}`,
+          url: '#radar',
+          data: {
+            productId: item.productId,
+            oldPrice,
+            newPrice,
+            competitorName,
+          },
+        })
+      : false;
+
+  // Record into persistent notification logs with exact channel statuses
   recordWatchlistNotificationLog({
     productId: item.productId,
     productTitle: item.product.title,
@@ -1126,24 +1247,12 @@ export async function notifyWatchlistPriceChange(params: {
     competitorName,
     platformName,
     currency,
+    inAppSent,
+    browserPushSent: dispatched,
+    whatsappStatus,
+    whatsappDeepLink,
+    whatsappMessage,
   });
-
-  // Construct Web Push Notification Message highlighting the sharp price move
-  const title = isDrop
-    ? `🚨 هبوط حاد (${percentChange}%-): ${item.product.title.slice(0, 36)}`
-    : `🚨 قفزة سعرية (${percentChange}%+): ${item.product.title.slice(0, 36)}`;
-
-  const body = isDrop
-    ? `تغير حاد لدى [${competitorName}] (${platformName}): هبط السعر من ${oldPrice.toLocaleString()} إلى ${newPrice.toLocaleString()} ${currency} (انخفاض ${percentChange}%). اضغط للمراجعة!`
-    : `تغير حاد لدى [${competitorName}] (${platformName}): ارتفع السعر من ${oldPrice.toLocaleString()} إلى ${newPrice.toLocaleString()} ${currency} (+${percentChange}%). فرصة لرفع هامش ربحك!`;
-
-  try {
-    await multiTenantDb.addNotification({
-      type: 'price_alert',
-      severity: 'urgent',
-      message: `${title} — ${body}`,
-    });
-  } catch {}
 
   // Dispatch custom in-app event for toast and reactive UI components
   window.dispatchEvent(
@@ -1159,50 +1268,18 @@ export async function notifyWatchlistPriceChange(params: {
         competitorName,
         platformName,
         message: body,
+        whatsappStatus,
+        whatsappDeepLink,
+        whatsappConfigured,
+        whatsappMessage,
+        channelsDispatched: {
+          inApp: inAppSent,
+          browserPush: dispatched,
+          whatsapp: whatsappDispatched,
+        },
       },
     })
   );
-
-  const channelPrefs = getAccountNotificationChannelPrefs();
-
-  // Trigger WhatsApp alert if enabled in Account Settings
-  let whatsappDispatched = false;
-  if (channelPrefs.whatsappEnabled) {
-    try {
-      const waRes = await dispatchBackgroundWhatsAppAlert({
-        productTitle: item.product.title,
-        sku: item.product.sku,
-        platformName,
-        competitorName,
-        competitorNewPrice: newPrice,
-        targetPrice: item.targetAlertPrice || oldPrice,
-        currentMerchantPrice: item.product?.suggestedRetailPrice || oldPrice,
-        currency,
-        productId: item.productId,
-        overridePhone: channelPrefs.whatsappPhone,
-      });
-      whatsappDispatched = waRes.dispatched;
-    } catch {
-      // non-blocking
-    }
-  }
-
-  // Trigger Native Web Notification API if enabled in Account Settings
-  const dispatched = channelPrefs.browserNotificationsEnabled
-    ? await sendNativeWebNotification({
-        title,
-        body,
-        icon: item.product.imageUrl || '/pwa-192x192.png',
-        tag: `wl-price-${item.productId}`,
-        url: '#radar',
-        data: {
-          productId: item.productId,
-          oldPrice,
-          newPrice,
-          competitorName,
-        },
-      })
-    : false;
 
   // Trigger Firebase Cloud Function email alert if enabled
   if (prefs.emailAlertsEnabled && prefs.emailAddress) {
@@ -1372,6 +1449,79 @@ export async function checkWatchlistSharpPriceChanges(
       competitorName: lowestOffer?.merchantName || 'منافس بالسوق',
       platformName: lowestOffer?.platformName || 'السوق المصري',
       currency: matched.currency || 'ج.م',
+    });
+
+    if (wasNotified) {
+      notifiedCount += 1;
+    }
+  }
+
+  return { checkedCount, notifiedCount };
+}
+
+/**
+ * Reads fresh competitor prices written by Amazon SP-API / Excel import (`radar_competitor_prices_v1`)
+ * and automatically triggers Watchlist alerts (in-platform + WhatsApp) for every sudden change.
+ */
+export async function evaluateWatchlistAgainstCachedCompetitorPrices(): Promise<{
+  checkedCount: number;
+  notifiedCount: number;
+}> {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return { checkedCount: 0, notifiedCount: 0 };
+  }
+  const watchlist = getStoredWatchlist();
+  if (!watchlist.length) {
+    return { checkedCount: 0, notifiedCount: 0 };
+  }
+
+  let cacheMap: Record<string, any> = {};
+  try {
+    const raw = localStorage.getItem(getCompetitorPricesStorageKey());
+    if (!raw) return { checkedCount: 0, notifiedCount: 0 };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { checkedCount: 0, notifiedCount: 0 };
+    cacheMap = parsed;
+  } catch {
+    return { checkedCount: 0, notifiedCount: 0 };
+  }
+
+  let checkedCount = 0;
+  let notifiedCount = 0;
+
+  for (const item of watchlist) {
+    const candidateKeys = [
+      item.productId,
+      item.product?.sku,
+      (item.product as any)?.asin,
+    ]
+      .map((k) => String(k || '').trim())
+      .filter(Boolean);
+
+    let record: any = null;
+    for (const key of candidateKeys) {
+      if (cacheMap[key]) {
+        record = cacheMap[key];
+        break;
+      }
+      const upper = key.toUpperCase();
+      if (cacheMap[upper]) {
+        record = cacheMap[upper];
+        break;
+      }
+    }
+    if (!record) continue;
+
+    const freshPrice = Number(record.competitor_price || record.buy_box_price || 0);
+    if (!Number.isFinite(freshPrice) || freshPrice <= 0) continue;
+
+    checkedCount += 1;
+    const wasNotified = await notifyWatchlistPriceChange({
+      item,
+      newPrice: freshPrice,
+      competitorName: String(record.competitor_name || 'أمازون مصر (Amazon.eg)'),
+      platformName: 'Amazon.eg',
+      currency: item.product?.currency || 'ج.م',
     });
 
     if (wasNotified) {

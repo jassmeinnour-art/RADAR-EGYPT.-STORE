@@ -9322,6 +9322,416 @@ app.post('/api/image-competitor-search', async (req, res) => {
   }
 });
 
+// =========================================================================
+// Watchlist Sudden Price-Change WhatsApp Alert Gateway (Server-Side Only)
+// =========================================================================
+
+interface WatchlistWhatsAppServerLog {
+  id: string;
+  userId: string | null;
+  productId: string;
+  productTitle: string;
+  sku: string;
+  competitorName: string;
+  platformName: string;
+  oldPrice: number;
+  newPrice: number;
+  percentChange: number;
+  trend: 'down' | 'up';
+  recommendedPrice?: number;
+  currency: string;
+  phones: string[];
+  provider: 'cloud_api' | 'ultramsg' | 'webhook' | 'none';
+  status: 'sent_cloud_api' | 'sent_ultramsg' | 'webhook_delivered' | 'prepared_link_only' | 'disabled' | 'failed';
+  dispatched: boolean;
+  sentCount: number;
+  failedCount: number;
+  isTest: boolean;
+  deepLink: string;
+  dispatchedAt: string;
+  error?: string;
+}
+
+const watchlistWhatsAppServerLogs: WatchlistWhatsAppServerLog[] = [];
+
+function normalizeServerWhatsAppPhone(raw: unknown): string {
+  let cleaned = String(raw || '').replace(/[^0-9]/g, '');
+  if (cleaned.startsWith('01') && cleaned.length === 11) {
+    cleaned = '20' + cleaned.slice(1);
+  } else if (cleaned.startsWith('00')) {
+    cleaned = cleaned.slice(2);
+  }
+  if (cleaned.length < 8 || cleaned.length > 15) return '';
+  return cleaned;
+}
+
+function isSafeHttpsWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^169\.254\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveServerWhatsAppGatewayConfig(): {
+  configured: boolean;
+  provider: 'cloud_api' | 'ultramsg' | 'webhook' | 'none';
+  cloudApiToken: string;
+  cloudApiPhoneId: string;
+  ultramsgInstanceId: string;
+  ultramsgToken: string;
+  webhookUrl: string;
+} {
+  const cloudApiToken = String(process.env.WHATSAPP_CLOUD_API_TOKEN || '').trim();
+  const cloudApiPhoneId = String(process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  if (cloudApiToken && cloudApiPhoneId) {
+    return {
+      configured: true,
+      provider: 'cloud_api',
+      cloudApiToken,
+      cloudApiPhoneId,
+      ultramsgInstanceId: '',
+      ultramsgToken: '',
+      webhookUrl: '',
+    };
+  }
+
+  const ultramsgInstanceId = String(process.env.ULTRAMSG_INSTANCE_ID || '').trim();
+  const ultramsgToken = String(process.env.ULTRAMSG_TOKEN || '').trim();
+  if (ultramsgInstanceId && ultramsgToken) {
+    return {
+      configured: true,
+      provider: 'ultramsg',
+      cloudApiToken: '',
+      cloudApiPhoneId: '',
+      ultramsgInstanceId,
+      ultramsgToken,
+      webhookUrl: '',
+    };
+  }
+
+  const webhookUrl = String(process.env.WHATSAPP_WEBHOOK_URL || '').trim();
+  if (webhookUrl && isSafeHttpsWebhookUrl(webhookUrl)) {
+    return {
+      configured: true,
+      provider: 'webhook',
+      cloudApiToken: '',
+      cloudApiPhoneId: '',
+      ultramsgInstanceId: '',
+      ultramsgToken: '',
+      webhookUrl,
+    };
+  }
+
+  return {
+    configured: false,
+    provider: 'none',
+    cloudApiToken: '',
+    cloudApiPhoneId: '',
+    ultramsgInstanceId: '',
+    ultramsgToken: '',
+    webhookUrl: '',
+  };
+}
+
+app.get('/api/watchlist/whatsapp/status', (_req, res) => {
+  const gw = resolveServerWhatsAppGatewayConfig();
+  return res.json({
+    success: true,
+    configured: gw.configured,
+    provider: gw.provider,
+    supportedProviders: ['cloud_api', 'ultramsg', 'webhook'],
+    message: gw.configured
+      ? `بوابة واتساب متصلة على السيرفر (${gw.provider})`
+      : 'واتساب غير مفعّل',
+  });
+});
+
+app.post('/api/watchlist/whatsapp/dispatch-alert', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const messageText = String(body.messageText || '').trim().slice(0, 3500);
+    if (!messageText) {
+      return res.status(400).json({
+        success: false,
+        dispatched: false,
+        error: 'نص الرسالة مطلوب لإرسال تنبيه واتساب.',
+      });
+    }
+
+    const rawPhones: unknown[] = [];
+    if (Array.isArray(body.recipients)) {
+      rawPhones.push(...body.recipients);
+    }
+    if (body.phone) {
+      rawPhones.push(body.phone);
+    }
+
+    const targetPhones = Array.from(
+      new Set(rawPhones.map(normalizeServerWhatsAppPhone).filter(Boolean))
+    ).slice(0, 10);
+
+    if (targetPhones.length === 0) {
+      return res.status(400).json({
+        success: false,
+        dispatched: false,
+        error: 'يرجى إدخال رقم واتساب صحيح (مثال: 2010XXXXXXXX أو 010XXXXXXXX).',
+      });
+    }
+
+    const marketer = await resolveAuthenticatedMarketer(req).catch(() => null);
+    const primaryPhone = targetPhones[0];
+    const deepLink = `https://api.whatsapp.com/send?phone=${primaryPhone}&text=${encodeURIComponent(messageText)}`;
+    const gw = resolveServerWhatsAppGatewayConfig();
+
+    const productId = String(body.productId || 'watchlist-alert').trim().slice(0, 120);
+    const productTitle = String(body.productTitle || 'منتج في قائمة المتابعة').trim().slice(0, 220);
+    const sku = String(body.sku || '').trim().slice(0, 80);
+    const competitorName = String(body.competitorName || 'منافس بالسوق').trim().slice(0, 140);
+    const platformName = String(body.platformName || 'السوق المصري').trim().slice(0, 100);
+    const oldPrice = Number(body.oldPrice) || 0;
+    const newPrice = Number(body.newPrice) || 0;
+    const percentChange = Number(body.percentChange) || 0;
+    const trend: 'down' | 'up' = body.trend === 'up' ? 'up' : 'down';
+    const recommendedPrice = Number(body.recommendedPrice) || undefined;
+    const currency = String(body.currency || 'ج.م').trim().slice(0, 16);
+    const isTest = Boolean(body.isTest);
+
+    const results: Array<{ phone: string; ok: boolean; error?: string }> = [];
+    let status: WatchlistWhatsAppServerLog['status'] = gw.configured ? 'failed' : 'disabled';
+    let lastError = '';
+
+    if (!gw.configured) {
+      return res.json({
+        success: true,
+        configured: false,
+        dispatched: false,
+        status: 'disabled',
+        method: 'disabled',
+        provider: 'none',
+        sentCount: 0,
+        failedCount: 0,
+        results: [],
+        message: 'واتساب غير مفعّل',
+      });
+    }
+
+    if (gw.configured && gw.provider === 'cloud_api') {
+      for (const phone of targetPhones) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 10000);
+          const resp = await fetch(
+            `https://graph.facebook.com/v20.0/${encodeURIComponent(gw.cloudApiPhoneId)}/messages`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${gw.cloudApiToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: phone,
+                type: 'text',
+                text: { preview_url: false, body: messageText },
+              }),
+              signal: controller.signal,
+            }
+          ).finally(() => clearTimeout(timer));
+
+          if (resp.ok) {
+            results.push({ phone, ok: true });
+          } else {
+            const errTxt = `HTTP ${resp.status}`;
+            lastError = errTxt;
+            results.push({ phone, ok: false, error: errTxt });
+          }
+        } catch (err: any) {
+          const errTxt = err?.message || 'Cloud API request failed';
+          lastError = errTxt;
+          results.push({ phone, ok: false, error: errTxt });
+        }
+      }
+      status = results.some((r) => r.ok) ? 'sent_cloud_api' : 'failed';
+    } else if (gw.configured && gw.provider === 'ultramsg') {
+      for (const phone of targetPhones) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 10000);
+          const resp = await fetch(
+            `https://api.ultramsg.com/${encodeURIComponent(gw.ultramsgInstanceId)}/messages/chat`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({
+                token: gw.ultramsgToken,
+                to: phone,
+                body: messageText,
+              }),
+              signal: controller.signal,
+            }
+          ).finally(() => clearTimeout(timer));
+
+          if (resp.ok) {
+            results.push({ phone, ok: true });
+          } else {
+            const errTxt = `HTTP ${resp.status}`;
+            lastError = errTxt;
+            results.push({ phone, ok: false, error: errTxt });
+          }
+        } catch (err: any) {
+          const errTxt = err?.message || 'UltraMsg request failed';
+          lastError = errTxt;
+          results.push({ phone, ok: false, error: errTxt });
+        }
+      }
+      status = results.some((r) => r.ok) ? 'sent_ultramsg' : 'failed';
+    } else if (gw.configured && gw.provider === 'webhook') {
+      for (const phone of targetPhones) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 10000);
+          const resp = await fetch(gw.webhookUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              event: isTest ? 'watchlist_whatsapp_test' : 'watchlist_sudden_price_change',
+              timestamp: new Date().toISOString(),
+              to: phone,
+              message: messageText,
+              alert: {
+                productId,
+                productTitle,
+                sku,
+                competitorName,
+                platformName,
+                oldPrice,
+                newPrice,
+                percentChange,
+                trend,
+                recommendedPrice,
+                currency,
+              },
+            }),
+            signal: controller.signal,
+          }).finally(() => clearTimeout(timer));
+
+          if (resp.ok) {
+            results.push({ phone, ok: true });
+          } else {
+            const errTxt = `HTTP ${resp.status}`;
+            lastError = errTxt;
+            results.push({ phone, ok: false, error: errTxt });
+          }
+        } catch (err: any) {
+          const errTxt = err?.message || 'Webhook delivery failed';
+          lastError = errTxt;
+          results.push({ phone, ok: false, error: errTxt });
+        }
+      }
+      status = results.some((r) => r.ok) ? 'webhook_delivered' : 'failed';
+    }
+
+    const sentCount = results.filter((r) => r.ok).length;
+    const failedCount = results.filter((r) => !r.ok).length;
+    const dispatched = sentCount > 0;
+
+    const logEntry: WatchlistWhatsAppServerLog = {
+      id: `wl-wa-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      userId: marketer?.uid || null,
+      productId,
+      productTitle,
+      sku,
+      competitorName,
+      platformName,
+      oldPrice,
+      newPrice,
+      percentChange,
+      trend,
+      recommendedPrice,
+      currency,
+      phones: targetPhones,
+      provider: gw.provider,
+      status,
+      dispatched,
+      sentCount,
+      failedCount,
+      isTest,
+      deepLink,
+      dispatchedAt: new Date().toISOString(),
+      ...(lastError ? { error: lastError } : {}),
+    };
+
+    watchlistWhatsAppServerLogs.unshift(logEntry);
+    if (watchlistWhatsAppServerLogs.length > 100) {
+      watchlistWhatsAppServerLogs.pop();
+    }
+
+    const responseMessage = dispatched
+      ? `تم إرسال تنبيه واتساب فعلياً بنجاح إلى ${sentCount} رقم عبر (${gw.provider}).`
+      : `تعذر إرسال تنبيه واتساب عبر البوابة (${lastError || 'خطأ غير متوقع'}).`;
+
+    return res.json({
+      success: true,
+      configured: gw.configured,
+      dispatched,
+      status,
+      method:
+        status === 'sent_cloud_api'
+          ? 'cloud_api'
+          : status === 'sent_ultramsg'
+            ? 'ultramsg'
+            : status === 'webhook_delivered'
+              ? 'webhook'
+              : 'disabled',
+      provider: gw.provider,
+      sentCount,
+      failedCount,
+      deepLink,
+      results,
+      logId: logEntry.id,
+      message: responseMessage,
+      ...(lastError ? { error: lastError } : {}),
+    });
+  } catch (err: any) {
+    console.error('[Watchlist WhatsApp Dispatch Error]:', err);
+    return res.status(500).json({
+      success: false,
+      dispatched: false,
+      error: err?.message || 'حدث خطأ أثناء تجهيز أو إرسال تنبيه واتساب.',
+    });
+  }
+});
+
+app.get('/api/watchlist/whatsapp/logs', async (req, res) => {
+  const marketer = await resolveAuthenticatedMarketer(req).catch(() => null);
+  const filtered = marketer?.uid
+    ? watchlistWhatsAppServerLogs.filter((l) => !l.userId || l.userId === marketer.uid)
+    : [];
+  return res.json({
+    success: true,
+    count: filtered.length,
+    logs: filtered.slice(0, 50),
+  });
+});
+
 app.all('/api/*', (req, res) => {
   res.status(404).json({
     success: false,

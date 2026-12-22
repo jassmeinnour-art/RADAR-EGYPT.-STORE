@@ -429,6 +429,7 @@ export interface WatchlistProductPriceAlertConfig {
     inApp: boolean;
     browserPush: boolean;
     sound: boolean;
+    whatsapp?: boolean;
   };
   lastEvaluatedAt?: string;
   lastAlertTriggeredAt?: string;

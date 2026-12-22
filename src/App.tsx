@@ -16,7 +16,7 @@ import { navigate, resolvePathToTab, resolveTabToPath, type WorkspaceTab } from 
 import { MaintenanceModeBanner } from './components/MaintenanceModeControl';
 import { useMaintenanceMode, MAINTENANCE_MODE_BLOCK_MESSAGE } from './utils/maintenanceMode';
 import { multiTenantDb, type Trader } from './lib/supabase';
-import { DEFAULT_TRADER_ID } from './utils/sellerCentralExcelImporter';
+import { DEFAULT_TRADER_ID, RADAR_COMPETITOR_PRICES_UPDATED_EVENT } from './utils/sellerCentralExcelImporter';
 
 export type { WorkspaceTab };
 
@@ -298,8 +298,19 @@ export default function App() {
         showToast(detail.message);
       }
     };
+    const handleCompetitorPricesRefresh = () => {
+      import('./services/watchlistNotificationService')
+        .then((mod) => mod.evaluateWatchlistAgainstCachedCompetitorPrices())
+        .catch(() => {
+          // Non-blocking background evaluation
+        });
+    };
     window.addEventListener('merchant_watchlist_price_changed', handleWatchlistAlert);
-    return () => window.removeEventListener('merchant_watchlist_price_changed', handleWatchlistAlert);
+    window.addEventListener(RADAR_COMPETITOR_PRICES_UPDATED_EVENT, handleCompetitorPricesRefresh);
+    return () => {
+      window.removeEventListener('merchant_watchlist_price_changed', handleWatchlistAlert);
+      window.removeEventListener(RADAR_COMPETITOR_PRICES_UPDATED_EVENT, handleCompetitorPricesRefresh);
+    };
   }, [showToast]);
 
   const normalizedCurrentPath = (currentPathname || '/').replace(/\/+$/, '') || '/';

@@ -69,12 +69,33 @@ export const DEFAULT_WHATSAPP_SERVICE_CONFIG: WhatsAppServiceConfig = {
  * Standardize and clean phone numbers for WhatsApp
  */
 export function normalizeWhatsAppNumber(rawPhone: string): string {
-  let cleaned = rawPhone.replace(/[^0-9]/g, '');
+  let cleaned = String(rawPhone || '').replace(/[^0-9]/g, '');
   // If Egyptian local format 010..., prefix with 20
   if (cleaned.startsWith('01') && cleaned.length === 11) {
     cleaned = '20' + cleaned.substring(1);
+  } else if (cleaned.startsWith('00')) {
+    cleaned = cleaned.substring(2);
   }
   return cleaned;
+}
+
+/**
+ * Ensures WhatsApp deep links only target official WhatsApp HTTPS endpoints.
+ */
+export function sanitizeWhatsAppDeepLink(rawUrl?: string | null): string | undefined {
+  if (!rawUrl || typeof rawUrl !== 'string') return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'api.whatsapp.com' || parsed.hostname === 'wa.me')
+    ) {
+      return parsed.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -163,7 +184,7 @@ export function toggleWhatsAppRecipient(id: string): void {
 }
 
 /**
- * Format Arabic WhatsApp Message when a competitor price drops below target
+ * Format Arabic WhatsApp Message when a competitor price suddenly drops or spikes
  */
 export function generateCompetitorPriceDropMessage(params: {
   productTitle: string;
@@ -171,6 +192,9 @@ export function generateCompetitorPriceDropMessage(params: {
   platformName: string;
   competitorName: string;
   competitorNewPrice: number;
+  oldPrice?: number;
+  percentChange?: number;
+  trend?: 'down' | 'up';
   targetPrice: number;
   currentMerchantPrice: number;
   currency?: string;
@@ -186,11 +210,14 @@ export function generateCompetitorPriceDropMessage(params: {
     platformName,
     competitorName,
     competitorNewPrice,
+    oldPrice,
+    percentChange,
+    trend,
     targetPrice,
     currentMerchantPrice,
     currency = 'ج.م',
     productId,
-    recommendedPrice = Math.max(1, competitorNewPrice - 5),
+    recommendedPrice,
     merchantName,
     storeName,
     region
@@ -217,12 +244,32 @@ export function generateCompetitorPriceDropMessage(params: {
     } catch {}
   }
 
+  const resolvedOldPrice = typeof oldPrice === 'number' && oldPrice > 0 ? oldPrice : targetPrice;
+  const resolvedTrend: 'down' | 'up' =
+    trend || (competitorNewPrice > resolvedOldPrice ? 'up' : 'down');
+  const isSpike = resolvedTrend === 'up';
+  const absDiff = Math.abs(resolvedOldPrice - competitorNewPrice);
+  const resolvedPercent =
+    typeof percentChange === 'number' && percentChange > 0
+      ? percentChange
+      : resolvedOldPrice > 0
+        ? Number(((absDiff / resolvedOldPrice) * 100).toFixed(1))
+        : 0;
+  const effectiveRecommended =
+    typeof recommendedPrice === 'number' && recommendedPrice > 0
+      ? recommendedPrice
+      : isSpike
+        ? Math.max(currentMerchantPrice, Math.round(competitorNewPrice - 5))
+        : Math.max(1, Math.round(competitorNewPrice - 5));
+
   const dropBelowTarget = Math.max(0, targetPrice - competitorNewPrice);
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://merchant-radar.duckdns.org';
-  const autoRepriceUrl = `${baseUrl}/?action=autoreprice&productId=${productId || ''}&newPrice=${recommendedPrice}`;
+  const autoRepriceUrl = `${baseUrl}/?action=autoreprice&productId=${encodeURIComponent(productId || '')}&newPrice=${encodeURIComponent(String(effectiveRecommended))}`;
 
   return [
-    `🚨 *تنبيه رادار التاجر: هبوط سعر منافس دون السعر المستهدف!* 🚨`,
+    isSpike
+      ? `📈 *تنبيه رادار التاجر: ارتفاع مفاجئ في سعر منافس!* 🚨`
+      : `📉 *تنبيه رادار التاجر: انخفاض مفاجئ في سعر منافس!* 🚨`,
     activeMerchant ? `👤 *التاجر المعتمد:* ${activeMerchant}${activeRegion ? ` (${activeRegion})` : ''}` : '',
     activeStore ? `🏬 *المتجر:* ${activeStore}` : '',
     `━━━━━━━━━━━━━━━━━━━━`,
@@ -230,20 +277,32 @@ export function generateCompetitorPriceDropMessage(params: {
     sku ? `🏷️ *الكود (SKU):* ${sku}` : '',
     `🏬 *المنصة:* ${platformName}`,
     `👤 *المنافس:* ${competitorName}`,
-    `📉 *سعر المنافس الجديد:* ${competitorNewPrice.toLocaleString('ar-EG')} ${currency}`,
-    `🎯 *السعر المستهدف لمتجرك:* ${targetPrice.toLocaleString('ar-EG')} ${currency}`,
-    `💥 *مقدار الانخفاض عن المستهدف:* ${dropBelowTarget.toLocaleString('ar-EG')} ${currency}`,
+    oldPrice && oldPrice > 0
+      ? `🕘 *السعر السابق:* ${oldPrice.toLocaleString('ar-EG')} ${currency}`
+      : '',
+    `${isSpike ? '📈' : '📉'} *سعر المنافس الجديد:* ${competitorNewPrice.toLocaleString('ar-EG')} ${currency}`,
+    resolvedPercent > 0
+      ? `⚡ *نسبة التغير:* ${isSpike ? '+' : '-'}${resolvedPercent}% (${absDiff.toLocaleString('ar-EG')} ${currency})`
+      : '',
+    !isSpike ? `🎯 *السعر المستهدف لمتجرك:* ${targetPrice.toLocaleString('ar-EG')} ${currency}` : '',
+    !isSpike && dropBelowTarget > 0
+      ? `💥 *مقدار الانخفاض عن المستهدف:* ${dropBelowTarget.toLocaleString('ar-EG')} ${currency}`
+      : '',
     `💵 *سعرك الحالي بالمتجر:* ${currentMerchantPrice.toLocaleString('ar-EG')} ${currency}`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `💡 *التوصية الذكية للتسعير (Auto-Repricing):*`,
-    `تعديل سعرك إلى *${recommendedPrice.toLocaleString('ar-EG')} ${currency}* لاقتناص الصندوق الذهبي (BuyBox)`,
+    isSpike
+      ? `فرصة لرفع هامش الربح إلى *${effectiveRecommended.toLocaleString('ar-EG')} ${currency}* مع الحفاظ على الصدارة!`
+      : `تعديل سعرك إلى *${effectiveRecommended.toLocaleString('ar-EG')} ${currency}* لاقتناص الصندوق الذهبي (BuyBox)`,
     `━━━━━━━━━━━━━━━━━━━━`,
-    `⚡ *تطبيق التعديل التلقائي بنقرة زر:*`,
+    `⚡ *مراجعة قائمة المتابعة أو التعديل:*`,
     `${autoRepriceUrl}`,
     `━━━━━━━━━━━━━━━━━━━━`,
     `رادار التاجر الذكي - نظام الإخطار الفوري عبر واتساب 🇪🇬`
   ].filter(Boolean).join('\n');
 }
+
+export const generateCompetitorPriceChangeMessage = generateCompetitorPriceDropMessage;
 
 /**
  * Send WhatsApp notification to a single phone
@@ -251,57 +310,22 @@ export function generateCompetitorPriceDropMessage(params: {
 export async function sendWhatsAppMessageToPhone(
   phone: string,
   message: string,
-  config: WhatsAppServiceConfig = getWhatsAppServiceConfig()
+  _config: WhatsAppServiceConfig = getWhatsAppServiceConfig()
 ): Promise<boolean> {
   const normalizedPhone = normalizeWhatsAppNumber(phone);
   if (!normalizedPhone) return false;
 
-  // Mode 1: Meta Cloud API
-  if (config.provider === 'cloud_api' && config.cloudApiToken && config.cloudApiPhoneId) {
-    try {
-      const response = await fetch(`https://graph.facebook.com/v20.0/${config.cloudApiPhoneId}/messages`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${config.cloudApiToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: normalizedPhone,
-          type: 'text',
-          text: { body: message },
-        }),
-      });
-      return response.ok;
-    } catch (err) {
-      console.warn('[WhatsApp Cloud API] Failed to send, falling back to link dispatch:', err);
-    }
-  }
-
-  // Mode 2: UltraMsg API
-  if (config.provider === 'ultramsg' && config.ultramsgInstanceId && config.ultramsgToken) {
-    try {
-      const response = await fetch(`https://api.ultramsg.com/${config.ultramsgInstanceId}/messages/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          token: config.ultramsgToken,
-          to: normalizedPhone,
-          body: message,
-        }),
-      });
-      return response.ok;
-    } catch (err) {
-      console.warn('[WhatsApp UltraMsg API] Failed to send:', err);
-    }
-  }
-
-  // Fallback: Direct WhatsApp Link / Web URL
+  // All API-based WhatsApp dispatch must occur on the server using optional server/Supabase secrets.
+  // Without server secrets configured, fall back only to opening a direct WhatsApp web link on explicit user action.
   if (typeof window !== 'undefined') {
     const encoded = encodeURIComponent(message);
-    const url = `https://api.whatsapp.com/send?phone=${normalizedPhone}&text=${encoded}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
-    return true;
+    const url = sanitizeWhatsAppDeepLink(
+      `https://api.whatsapp.com/send?phone=${normalizedPhone}&text=${encoded}`
+    );
+    if (url) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return true;
+    }
   }
 
   return false;
@@ -380,17 +404,66 @@ export async function dispatchPriceDropAlertToWhatsApp(params: {
   return result;
 }
 
+export interface WhatsAppGatewayStatus {
+  configured: boolean;
+  provider: 'cloud_api' | 'ultramsg' | 'webhook' | 'none';
+  message: string;
+}
+
+export type WatchlistWhatsAppDeliveryStatus =
+  | 'sent_cloud_api'
+  | 'sent_ultramsg'
+  | 'webhook_delivered'
+  | 'prepared_link_only'
+  | 'failed'
+  | 'disabled';
+
 export interface BackgroundWhatsAppDispatchResult {
   dispatched: boolean;
-  method: 'cloud_api' | 'ultramsg' | 'prepared_link' | 'disabled';
+  configured: boolean;
+  status: WatchlistWhatsAppDeliveryStatus;
+  method: 'cloud_api' | 'ultramsg' | 'webhook' | 'prepared_link' | 'disabled';
   messageText: string;
   recipientsCount: number;
+  deepLink?: string;
+  serverMessage?: string;
+  error?: string;
+}
+
+/**
+ * Checks whether a WhatsApp API gateway is configured on the server.
+ * Never reads or returns secrets.
+ */
+export async function fetchWhatsAppGatewayStatus(): Promise<WhatsAppGatewayStatus> {
+  try {
+    const res = await fetch('/api/watchlist/whatsapp/status', { method: 'GET' });
+    if (!res.ok) {
+      return {
+        configured: false,
+        provider: 'none',
+        message: 'واتساب غير مفعّل',
+      };
+    }
+    const data = await res.json();
+    return {
+      configured: Boolean(data?.configured),
+      provider: data?.provider || 'none',
+      message: data?.configured ? String(data?.message || '') : 'واتساب غير مفعّل',
+    };
+  } catch {
+    return {
+      configured: false,
+      provider: 'none',
+      message: 'واتساب غير مفعّل',
+    };
+  }
 }
 
 /**
  * Automated background WhatsApp dispatcher for watchlist price alerts.
- * Sends via configured Cloud API / UltraMsg API automatically or logs a prepared WhatsApp link
- * without triggering browser popup blockers via window.open.
+ * Routes exclusively through the server-side `/api/watchlist/whatsapp/dispatch-alert` endpoint
+ * (never exposing API tokens in the browser and never triggering popup blockers).
+ * Truthfully reports `dispatched: true` ONLY when the server gateway actually delivered the message.
  */
 export async function dispatchBackgroundWhatsAppAlert(params: {
   productTitle: string;
@@ -398,20 +471,27 @@ export async function dispatchBackgroundWhatsAppAlert(params: {
   platformName: string;
   competitorName: string;
   competitorNewPrice: number;
+  oldPrice?: number;
+  percentChange?: number;
+  trend?: 'down' | 'up';
   targetPrice: number;
   currentMerchantPrice: number;
   currency?: string;
   productId?: string;
   recommendedPrice?: number;
   overridePhone?: string;
+  isTest?: boolean;
 }): Promise<BackgroundWhatsAppDispatchResult> {
   const config = getWhatsAppServiceConfig();
-  if (!config.isEnabled) {
+  if (!config.isEnabled && !params.isTest) {
     return {
       dispatched: false,
+      configured: false,
+      status: 'disabled',
       method: 'disabled',
       messageText: '',
       recipientsCount: 0,
+      serverMessage: 'خدمة واتساب معطلة في الإعدادات.',
     };
   }
 
@@ -432,37 +512,76 @@ export async function dispatchBackgroundWhatsAppAlert(params: {
   if (targetPhones.length === 0) {
     return {
       dispatched: false,
+      configured: false,
+      status: 'disabled',
       method: 'disabled',
       messageText,
       recipientsCount: 0,
+      serverMessage: 'لا يوجد رقم واتساب مفعل لاستقبال التنبيهات.',
     };
   }
 
-  const hasApiProvider =
-    (config.provider === 'cloud_api' && Boolean(config.cloudApiToken && config.cloudApiPhoneId)) ||
-    (config.provider === 'ultramsg' && Boolean(config.ultramsgInstanceId && config.ultramsgToken));
+  const fallbackDeepLink = sanitizeWhatsAppDeepLink(
+    `https://api.whatsapp.com/send?phone=${targetPhones[0]}&text=${encodeURIComponent(messageText)}`
+  );
 
-  let method: BackgroundWhatsAppDispatchResult['method'] = 'prepared_link';
-  let sentCount = 0;
+  let dispatched = false;
+  let configured = false;
+  let status: WatchlistWhatsAppDeliveryStatus = 'disabled';
+  let method: BackgroundWhatsAppDispatchResult['method'] = 'disabled';
+  let deepLink: string | undefined = undefined;
+  let serverMessage = 'واتساب غير مفعّل';
+  let errorMsg: string | undefined;
 
-  if (hasApiProvider) {
-    method = config.provider === 'cloud_api' ? 'cloud_api' : 'ultramsg';
-    for (const phone of targetPhones) {
-      try {
-        const ok = await sendWhatsAppMessageToPhone(phone, messageText, config);
-        if (ok) sentCount++;
-      } catch {
-        // non-blocking
-      }
+  try {
+    const resp = await fetch('/api/watchlist/whatsapp/dispatch-alert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipients: targetPhones,
+        messageText,
+        productId: params.productId,
+        productTitle: params.productTitle,
+        sku: params.sku,
+        competitorName: params.competitorName,
+        platformName: params.platformName,
+        oldPrice: params.oldPrice,
+        newPrice: params.competitorNewPrice,
+        percentChange: params.percentChange,
+        trend: params.trend,
+        recommendedPrice: params.recommendedPrice,
+        currency: params.currency || 'ج.م',
+        isTest: Boolean(params.isTest),
+      }),
+    });
+
+    if (resp.ok) {
+      const data = await resp.json();
+      configured = Boolean(data?.configured);
+      dispatched = Boolean(data?.dispatched);
+      status = (data?.status as WatchlistWhatsAppDeliveryStatus) || (configured ? 'failed' : 'disabled');
+      method = (data?.method as BackgroundWhatsAppDispatchResult['method']) || (configured ? 'prepared_link' : 'disabled');
+      deepLink = sanitizeWhatsAppDeepLink(data?.deepLink) || (configured ? fallbackDeepLink : undefined);
+      if (data?.message) serverMessage = String(data.message);
+      else if (!configured) serverMessage = 'واتساب غير مفعّل';
+      if (data?.error) errorMsg = String(data.error);
+    } else {
+      status = 'disabled';
+      serverMessage = 'واتساب غير مفعّل';
     }
+  } catch (err: any) {
+    status = 'disabled';
+    serverMessage = 'واتساب غير مفعّل';
+    errorMsg = err?.message || 'network_error';
   }
 
   const logEntry: WhatsAppAlertDispatchResult = {
-    success: hasApiProvider ? sentCount > 0 : true,
-    sentCount: hasApiProvider ? sentCount : targetPhones.length,
+    success: dispatched,
+    sentCount: dispatched ? targetPhones.length : 0,
     recipientsSent: targetPhones,
     message: messageText,
     timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }),
+    ...(errorMsg ? { error: errorMsg } : {}),
   };
 
   try {
@@ -472,11 +591,105 @@ export async function dispatchBackgroundWhatsAppAlert(params: {
   } catch {}
 
   return {
-    dispatched: true,
+    dispatched,
+    configured,
+    status,
     method,
     messageText,
     recipientsCount: targetPhones.length,
+    deepLink,
+    serverMessage,
+    ...(errorMsg ? { error: errorMsg } : {}),
   };
+}
+
+/**
+ * Send a quick test alert via the server-side WhatsApp gateway endpoint.
+ * Never opens popups in the background and never falsely claims delivery.
+ */
+export async function sendTestWatchlistWhatsAppAlert(
+  phone: string,
+  recipientName: string = 'التاجر'
+): Promise<BackgroundWhatsAppDispatchResult> {
+  const normalized = normalizeWhatsAppNumber(phone);
+  if (!normalized || normalized.length < 8) {
+    return {
+      dispatched: false,
+      configured: false,
+      status: 'failed',
+      method: 'disabled',
+      messageText: '',
+      recipientsCount: 0,
+      serverMessage: 'يرجى إدخال رقم واتساب صحيح (مثال: 2010XXXXXXXX أو 010XXXXXXXX).',
+      error: 'invalid_phone',
+    };
+  }
+
+  const testMessage = [
+    `✅ *اختبار تنبيهات قائمة المتابعة | رادار التاجر الذكي*`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `مرحباً يا ${recipientName}،`,
+    `تم اختبار ربط رقمك (${normalized}) مع نظام تنبيهات التغيرات المفاجئة في أسعار المنافسين.`,
+    `ستصلك إشعارات فورية عند حدوث هبوط أو ارتفاع مفاجئ في أسعار المنتجات المدرجة في قائمة المتابعة.`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `توقيت الاختبار: ${new Date().toLocaleTimeString('ar-EG')}`,
+    `رادار التاجر الذكي 🇪🇬`
+  ].join('\n');
+
+  const fallbackDeepLink = sanitizeWhatsAppDeepLink(
+    `https://api.whatsapp.com/send?phone=${normalized}&text=${encodeURIComponent(testMessage)}`
+  );
+
+  try {
+    const resp = await fetch('/api/watchlist/whatsapp/dispatch-alert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: normalized,
+        messageText: testMessage,
+        productId: 'watchlist-test',
+        productTitle: 'اختبار تنبيهات قائمة المتابعة',
+        isTest: true,
+      }),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.success) {
+      return {
+        dispatched: false,
+        configured: Boolean(data?.configured),
+        status: 'failed',
+        method: 'prepared_link',
+        messageText: testMessage,
+        recipientsCount: 1,
+        deepLink: fallbackDeepLink,
+        serverMessage: data?.error || 'تعذر إرسال رسالة الاختبار عبر السيرفر.',
+        error: data?.error || `HTTP ${resp.status}`,
+      };
+    }
+
+    return {
+      dispatched: Boolean(data.dispatched),
+      configured: Boolean(data.configured),
+      status: (data.status as WatchlistWhatsAppDeliveryStatus) || (data.configured ? 'failed' : 'disabled'),
+      method: (data.method as BackgroundWhatsAppDispatchResult['method']) || 'disabled',
+      messageText: testMessage,
+      recipientsCount: 1,
+      deepLink: sanitizeWhatsAppDeepLink(data.deepLink) || (data.configured ? fallbackDeepLink : undefined),
+      serverMessage: data.configured ? String(data.message || '') : 'واتساب غير مفعّل',
+      ...(data.error ? { error: String(data.error) } : {}),
+    };
+  } catch (err: any) {
+    return {
+      dispatched: false,
+      configured: false,
+      status: 'disabled',
+      method: 'disabled',
+      messageText: testMessage,
+      recipientsCount: 1,
+      serverMessage: 'واتساب غير مفعّل',
+      error: err?.message || 'network_error',
+    };
+  }
 }
 
 /**
