@@ -63,6 +63,7 @@ vi.mock('../lib/supabase', () => ({
 
 vi.mock('../utils/sellerCentralExcelImporter', () => ({
   saveCompetitorPricesLocally: vi.fn(),
+  syncLocalTraderRefreshTokensToSupabase: vi.fn().mockResolvedValue(0),
 }));
 
 describe('Image Competitor Search helpers & routing', () => {
@@ -852,6 +853,102 @@ describe('ImageCompetitorSearchPage UI', () => {
       (supaMod as any).isSupabaseConfigured = prevConfigured;
       (supaMod as any).supabaseClient = prevClient;
       fetchSpy.mockRestore();
+    }
+  });
+
+  it('sends selected traderId, trader_id, and sellerId for خالد محروس with no product selected, logs trader_id_selected=true, and never transmits any refresh token', async () => {
+    vi.spyOn(imgHelper, 'compressImageToDataUrl').mockResolvedValue({
+      dataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+      mimeType: 'image/webp',
+      originalBytes: 102400,
+      compressedBytes: 25600,
+    });
+
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const parsedBody = JSON.parse(String(init?.body || '{}'));
+      if (parsedBody.action === 'analyze') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            step: 'recognized',
+            timingMs: 1200,
+            recognizedProduct: {
+              productNameAr: 'هيكل سرير مزدوج مودرن باللون الأبيض',
+              productNameEn: 'Modern White Double Bed Frame',
+              brand: '',
+              category: 'أثاث',
+              type: 'هيكل سرير',
+              color: 'أبيض',
+              sizeOrCapacity: 'مزدوج',
+              material: 'خشب',
+              keywords: ['هيكل سرير مزدوج مودرن باللون الأبيض', 'Modern White Double Bed Frame'],
+            },
+            keywords: ['هيكل سرير مزدوج مودرن باللون الأبيض', 'Modern White Double Bed Frame'],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          platform: parsedBody.platform,
+          timingMs: 250,
+          queriesUsed: ['Modern White Double Bed Frame'],
+          result: {
+            platform: parsedBody.platform,
+            status: 'empty',
+            queriesTried: ['Modern White Double Bed Frame'],
+            items: [],
+            lowestPrice: null,
+            lowestSeller: null,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    try {
+      render(<ImageCompetitorSearchPage onShowToast={vi.fn()} />);
+
+      const traderSelect = screen.getByTestId('image-search-trader-select') as HTMLSelectElement;
+      await waitFor(() => {
+        expect(screen.getByRole('option', { name: /خالد محروس/i })).toBeInTheDocument();
+      });
+
+      fireEvent.change(traderSelect, { target: { value: 'A23IW2QPEITPWT' } });
+      expect(traderSelect.value).toBe('A23IW2QPEITPWT');
+
+      fireEvent.change(screen.getByTestId('image-upload-input'), {
+        target: { files: [new File(['bed'], 'bed.jpg', { type: 'image/jpeg' })] },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByAltText('معاينة صورة المنتج')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /ابحث عن المنافسين/i }));
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(4);
+      });
+
+      for (const call of fetchSpy.mock.calls) {
+        const body = JSON.parse(String(call[1]?.body || '{}'));
+        expect(body.traderId).toBe('A23IW2QPEITPWT');
+        expect(body.trader_id).toBe('A23IW2QPEITPWT');
+        expect(body.sellerId).toBe('A23IW2QPEITPWT');
+        expect(body.productId).toBeNull();
+        expect(body.refreshToken).toBeUndefined();
+        expect(body.refresh_token).toBeUndefined();
+        expect(body.amazon_refresh_token).toBeUndefined();
+      }
+
+      const loggedLines = infoSpy.mock.calls.map((args) => args.join(' '));
+      expect(loggedLines.some((line) => line.includes('trader_id_selected=true'))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      infoSpy.mockRestore();
     }
   });
 });

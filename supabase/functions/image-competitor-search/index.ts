@@ -566,15 +566,54 @@ interface ResolvedAmazonSpApiContext {
   applicationId: string;
 }
 
+const UUID_PATTERN_IMG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractTraderAmazonRefreshToken(trader: Record<string, any> | null | undefined): {
+  token: string;
+  source: string;
+} {
+  if (!trader || typeof trader !== 'object') return { token: '', source: 'none' };
+  const amazonRefresh = pickFirstNonEmpty(trader.amazon_refresh_token);
+  if (amazonRefresh) return { token: amazonRefresh, source: 'traders.amazon_refresh_token' };
+  const refresh = pickFirstNonEmpty(trader.refresh_token);
+  if (refresh) return { token: refresh, source: 'traders.refresh_token' };
+  const apiKeyCamel = pickFirstNonEmpty(trader.api_keys?.amazon?.refreshToken);
+  if (apiKeyCamel) return { token: apiKeyCamel, source: 'traders.api_keys.amazon.refreshToken' };
+  const apiKeySnake = pickFirstNonEmpty(trader.api_keys?.amazon?.refresh_token);
+  if (apiKeySnake) return { token: apiKeySnake, source: 'traders.api_keys.amazon.refresh_token' };
+  return { token: '', source: 'none' };
+}
+
+function pickBestTraderCandidate(rows: any[]): Record<string, any> | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const withPlainToken = rows.find((t: any) => {
+    const { token } = extractTraderAmazonRefreshToken(t);
+    return Boolean(token) && !token.startsWith('ENC_LWA_V1:');
+  });
+  if (withPlainToken) return withPlainToken;
+
+  const withAnyToken = rows.find((t: any) => Boolean(extractTraderAmazonRefreshToken(t).token));
+  if (withAnyToken) return withAnyToken;
+
+  return (
+    rows.find((t: any) => String(t?.seller_name || '').trim() === 'خالد محروس') ||
+    rows.find((t: any) => !String(t?.seller_name || '').includes('خالد محمد')) ||
+    rows[0]
+  );
+}
+
 async function resolveAndObtainAmazonAccessToken(
   supabaseAdmin: ReturnType<typeof createClient> | null,
   traderId: string | null,
-  userId: string | null
+  sellerId: string | null,
+  userId: string | null,
+  isFounder: boolean = false
 ): Promise<ResolvedAmazonSpApiContext> {
-  // Replicate amazon-sp-api-sync multi-source resolution: settings table + marketer_sp_api_settings + traders + Deno.env Secrets
+  // Unified with amazon-sp-api-sync: read trader Refresh Token strictly from Supabase DB (`traders` / `platform_connections`)
   let s: Record<string, any> = {};
   let dbTrader: Record<string, any> | null = null;
   let marketerSettings: Record<string, any> | null = null;
+  const traderIdSelected = Boolean(traderId && traderId !== 'all');
 
   if (supabaseAdmin) {
     try {
@@ -593,46 +632,85 @@ async function resolveAndObtainAmazonAccessToken(
       // non-fatal
     }
 
+    let blockedByOwnership = false;
+    const canAccessTraderRow = (row: Record<string, any> | null | undefined): boolean => {
+      if (!row || typeof row !== 'object') return false;
+      if (!userId || isFounder) return true;
+      const rowOwner = String(row.user_id || '').trim();
+      const rowFounder = String(row.founder_uid || '').trim();
+      const allowed = !rowOwner || rowOwner === userId || rowFounder === userId;
+      if (!allowed) blockedByOwnership = true;
+      return allowed;
+    };
+
+    const lookupCandidates = Array.from(
+      new Set([traderId, sellerId].map((v) => String(v || '').trim()).filter((v) => Boolean(v) && v !== 'all'))
+    );
+
     try {
-      if (traderId && traderId !== 'all') {
-        const { data: byId } = await supabaseAdmin
+      for (const candidate of lookupCandidates) {
+        if (UUID_PATTERN_IMG.test(candidate)) {
+          const { data: byId } = await supabaseAdmin
+            .from('traders')
+            .select('*')
+            .eq('id', candidate)
+            .maybeSingle();
+          if (byId && canAccessTraderRow(byId)) {
+            dbTrader = byId;
+            if (extractTraderAmazonRefreshToken(byId).token) {
+              break;
+            }
+            const linkedSellerId = String(byId.seller_id || '').trim();
+            if (linkedSellerId) {
+              const { data: sameSellerRows } = await supabaseAdmin
+                .from('traders')
+                .select('*')
+                .eq('seller_id', linkedSellerId)
+                .limit(10);
+              const allowedSameSeller = (Array.isArray(sameSellerRows) ? sameSellerRows : []).filter(canAccessTraderRow);
+              const betterRow = pickBestTraderCandidate(allowedSameSeller);
+              if (betterRow && extractTraderAmazonRefreshToken(betterRow).token) {
+                dbTrader = betterRow;
+                break;
+              }
+            }
+          }
+        }
+
+        const { data: bySellerIdRows } = await supabaseAdmin
           .from('traders')
           .select('*')
-          .or(`id.eq.${traderId},seller_id.eq.${traderId}`)
-          .limit(1);
-        if (Array.isArray(byId) && byId.length > 0) dbTrader = byId[0];
+          .eq('seller_id', candidate)
+          .limit(10);
+        const allowedRows = (Array.isArray(bySellerIdRows) ? bySellerIdRows : []).filter(canAccessTraderRow);
+        const matched = pickBestTraderCandidate(allowedRows);
+        if (matched) {
+          dbTrader = matched;
+          if (extractTraderAmazonRefreshToken(matched).token) {
+            break;
+          }
+        }
       }
-      if (!dbTrader && userId) {
+
+      // Only fall back to user's / connected traders when no explicit trader_id was selected
+      if (!traderIdSelected && !dbTrader && userId) {
         const { data: userTraders } = await supabaseAdmin
           .from('traders')
           .select('*')
           .eq('user_id', userId)
-          .limit(10);
+          .limit(15);
         if (Array.isArray(userTraders) && userTraders.length > 0) {
-          dbTrader =
-            userTraders.find((t: any) => t?.amazon_refresh_token || t?.refresh_token || t?.api_keys?.amazon?.refreshToken) ||
-            userTraders[0];
+          dbTrader = pickBestTraderCandidate(userTraders);
         }
       }
-      if (!dbTrader) {
+      if (!traderIdSelected && !dbTrader && !userId) {
         const { data: anyTraders } = await supabaseAdmin
           .from('traders')
           .select('*')
           .order('created_at', { ascending: false })
           .limit(15);
         if (Array.isArray(anyTraders) && anyTraders.length > 0) {
-          dbTrader =
-            anyTraders.find((t: any) => {
-              const tok = pickFirstNonEmpty(
-                t?.amazon_refresh_token,
-                t?.refresh_token,
-                t?.api_keys?.amazon?.refreshToken,
-                t?.api_keys?.amazon?.refresh_token
-              );
-              return Boolean(tok) && !tok.startsWith('ENC_LWA_V1:');
-            }) ||
-            anyTraders.find((t: any) => t?.amazon_refresh_token || t?.refresh_token) ||
-            null;
+          dbTrader = pickBestTraderCandidate(anyTraders);
         }
       }
     } catch {
@@ -724,19 +802,73 @@ async function resolveAndObtainAmazonAccessToken(
           s.LWA_CLIENT_SECRET
         );
 
-  const refreshToken = pickFirstNonEmpty(
-    dbTrader?.amazon_refresh_token,
-    dbTrader?.refresh_token,
-    dbTrader?.api_keys?.amazon?.refreshToken,
-    dbTrader?.api_keys?.amazon?.refresh_token,
-    s.refresh_token,
-    s.refreshToken,
-    s.amazon_refresh_token,
-    s.AMAZON_REFRESH_TOKEN,
-    Deno.env.get('SP_API_REFRESH_TOKEN'),
-    Deno.env.get('AMAZON_REFRESH_TOKEN'),
-    Deno.env.get('REFRESH_TOKEN')
-  );
+  const extractedTraderTok = extractTraderAmazonRefreshToken(dbTrader);
+  let refreshToken = extractedTraderTok.token;
+  let refreshTokenSource = extractedTraderTok.source;
+
+  // If trader exists in DB without token on traders row, check platform_connections / settings and link securely onto traders row
+  if (!refreshToken && supabaseAdmin && dbTrader?.id) {
+    try {
+      const { data: connRows } = await supabaseAdmin
+        .from('platform_connections')
+        .select('*')
+        .eq('trader_id', dbTrader.id)
+        .limit(10);
+      if (Array.isArray(connRows)) {
+        for (const conn of connRows) {
+          const plat = String(conn?.platform || '').toLowerCase();
+          if (plat && !plat.includes('amazon')) continue;
+          const candidate = pickFirstNonEmpty(
+            conn?.amazon_refresh_token,
+            conn?.refresh_token,
+            conn?.credentials?.refresh_token,
+            conn?.credentials?.refreshToken,
+            typeof conn?.api_token === 'string' && conn.api_token.trim().startsWith('Atzr|') ? conn.api_token : ''
+          );
+          if (candidate) {
+            refreshToken = candidate;
+            refreshTokenSource = 'platform_connections->traders.refresh_token';
+            await supabaseAdmin
+              .from('traders')
+              .update({ refresh_token: candidate })
+              .eq('id', dbTrader.id);
+            break;
+          }
+        }
+      }
+    } catch {
+      // platform_connections optional
+    }
+
+    if (!refreshToken) {
+      const settingsTok = pickFirstNonEmpty(s.amazon_refresh_token, s.refresh_token, s.refreshToken);
+      const settingsSeller = pickFirstNonEmpty(s.seller_id, s.sellerId);
+      if (
+        settingsTok &&
+        (!settingsSeller || !dbTrader?.seller_id || settingsSeller === String(dbTrader.seller_id).trim())
+      ) {
+        refreshToken = settingsTok;
+        refreshTokenSource = 'settings->traders.refresh_token';
+        try {
+          await supabaseAdmin
+            .from('traders')
+            .update({ refresh_token: settingsTok })
+            .eq('id', dbTrader.id);
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+  }
+
+  // Fallback to settings table ONLY when no specific trader_id was selected
+  if (!refreshToken && !traderIdSelected) {
+    const settingsTok = pickFirstNonEmpty(s.amazon_refresh_token, s.refresh_token, s.refreshToken);
+    if (settingsTok) {
+      refreshToken = settingsTok;
+      refreshTokenSource = 'settings';
+    }
+  }
 
   const applicationId = pickFirstNonEmpty(
     marketerSettings?.application_id,
@@ -794,17 +926,23 @@ async function resolveAndObtainAmazonAccessToken(
   );
 
   console.log(
-    `[image-competitor-search] amazon creds hasClientId=${Boolean(clientId)} hasClientSecret=${Boolean(
-      clientSecret
-    )} hasRefreshToken=${Boolean(refreshToken)} keyMode=${effectiveKeyMode} traderFound=${Boolean(
+    `[image-competitor-search] amazon creds trader_id_selected=${traderIdSelected} traderFound=${Boolean(
       dbTrader?.id
-    )} marketplace=${marketplaceId}`
+    )} blockedByOwnership=${blockedByOwnership} ClientId=${Boolean(clientId)} Secret=${Boolean(
+      clientSecret
+    )} RefreshToken=${Boolean(
+      refreshToken
+    )} tokenSource=${refreshTokenSource} keyMode=${effectiveKeyMode} marketplace=${marketplaceId}`
   );
 
   if (!clientId || !clientSecret || !refreshToken) {
-    console.warn('[image-competitor-search] amazon access_token=failed reason=missing_credentials');
+    console.warn(
+      `[image-competitor-search] amazon access_token=failed reason=missing_credentials trader_id_selected=${traderIdSelected} ClientId=${Boolean(
+        clientId
+      )} Secret=${Boolean(clientSecret)} RefreshToken=${Boolean(refreshToken)}`
+    );
     throw new Error(
-      `فشل الحصول على Access Token — بيانات ربط Amazon SP-API غير مكتملة (ClientID:${Boolean(
+      `فشل الحصول على Access Token — بيانات ربط Amazon SP-API غير مكتملة (trader_id_selected:${traderIdSelected}, ClientId:${Boolean(
         clientId
       )}, Secret:${Boolean(clientSecret)}, RefreshToken:${Boolean(refreshToken)}).`
     );
@@ -865,10 +1003,12 @@ async function searchAmazonEgypt(
   keywords: string[],
   supabaseAdmin: ReturnType<typeof createClient> | null,
   traderId: string | null,
-  userId: string | null
+  sellerId: string | null,
+  userId: string | null,
+  isFounder: boolean = false
 ): Promise<PlatformResult> {
   try {
-    const spCtx = await resolveAndObtainAmazonAccessToken(supabaseAdmin, traderId, userId);
+    const spCtx = await resolveAndObtainAmazonAccessToken(supabaseAdmin, traderId, sellerId, userId, isFounder);
     const accessToken = spCtx.accessToken;
     const activeQueries = queries.filter((q) => q && q.trim().length >= 2).slice(0, 4);
     if (activeQueries.length === 0) {
@@ -1478,10 +1618,20 @@ Deno.serve(async (req: Request) => {
       body = await req.json().catch(() => ({}));
     }
 
+    const normalizeOptionalId = (val: unknown): string | null => {
+      if (val === null || val === undefined) return null;
+      const str = String(val).trim();
+      if (!str || str === 'all' || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') {
+        return null;
+      }
+      return str;
+    };
     const action = String(body?.action || 'search').trim();
     const imageDataUrl = String(body?.imageDataUrl || '').trim();
-    const traderId = body?.traderId ? String(body.traderId).trim() : null;
-    const productId = body?.productId ? String(body.productId).trim() : null;
+    const traderId = normalizeOptionalId(body?.traderId ?? body?.trader_id ?? body?.merchantId);
+    const sellerId = normalizeOptionalId(body?.sellerId ?? body?.seller_id);
+    const trader_id_selected = Boolean(traderId || sellerId);
+    const productId = normalizeOptionalId(body?.productId ?? body?.product_id);
     const incomingKeywords: string[] = Array.isArray(body?.keywords)
       ? body.keywords.map((k: unknown) => String(k || '').trim()).filter(Boolean).slice(0, 12)
       : [];
@@ -1657,10 +1807,17 @@ Deno.serve(async (req: Request) => {
       }
     };
 
+    const isFounderCaller = Boolean(authUser?.email && authUser.email === FOUNDER_EMAIL);
+    console.log(
+      `[image-competitor-search] request action=${action} platform=${requestedPlatform || 'all'} trader_id_selected=${trader_id_selected} has_user=${Boolean(
+        authUser?.id
+      )}`
+    );
+
     if (isSinglePlatform) {
       const runner =
         requestedPlatform === 'amazon'
-          ? () => searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, authUser?.id || null)
+          ? () => searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, sellerId, authUser?.id || null, isFounderCaller)
           : requestedPlatform === 'noon'
             ? () => searchNoonEgypt(queries, recognizedProduct, activeKeywords)
             : () => searchJumiaEgypt(queries, recognizedProduct, activeKeywords);
@@ -1678,7 +1835,7 @@ Deno.serve(async (req: Request) => {
 
     const [amazonTimed, noonTimed, jumiaTimed] = await Promise.all([
       runTimedPlatform('amazon', () =>
-        searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, authUser?.id || null)
+        searchAmazonEgypt(queries, recognizedProduct, activeKeywords, supabaseAdmin, traderId, sellerId, authUser?.id || null, isFounderCaller)
       ),
       runTimedPlatform('noon', () => searchNoonEgypt(queries, recognizedProduct, activeKeywords)),
       runTimedPlatform('jumia', () => searchJumiaEgypt(queries, recognizedProduct, activeKeywords)),

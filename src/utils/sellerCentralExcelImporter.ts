@@ -544,11 +544,23 @@ export async function saveTraderAmazonConnection(params: {
         updatePayload.seller_id = sellerId;
       }
 
-      const query = supabase.from('traders').update(updatePayload);
-      if (traderId) {
-        await query.eq('id', traderId);
-      } else if (sellerId) {
-        await query.eq('seller_id', sellerId);
+      const dbClient =
+        typeof (supabaseClient as any)?.from === 'function' ? supabaseClient : supabase;
+      const query = dbClient.from('traders').update(updatePayload);
+      const res: any = traderId
+        ? await query.eq('id', traderId)
+        : await query.eq('seller_id', sellerId);
+
+      if (res?.error && supabaseClient?.functions) {
+        await supabaseClient.functions
+          .invoke('update-trader', {
+            body: {
+              traderId: traderId || undefined,
+              sellerId: sellerId || undefined,
+              updates: updatePayload,
+            },
+          })
+          .catch(() => {});
       }
     } catch {
       // Local store already updated cleanly
@@ -562,6 +574,90 @@ export async function saveTraderAmazonConnection(params: {
     isConnected: Boolean(refreshToken),
     updatedAt,
   };
+}
+
+/**
+ * Links any locally-cached trader Refresh Token (saved via trader card / OAuth setup)
+ * into the marketer's RLS-protected `traders.refresh_token` row in Supabase when the DB column
+ * is still empty, so Edge Functions and backend routes read it strictly from `traders`.
+ */
+export async function syncLocalTraderRefreshTokensToSupabase(
+  userId: string,
+  tradersList: Array<Record<string, any>>
+): Promise<void> {
+  if (!userId || !Array.isArray(tradersList) || tradersList.length === 0 || !supabaseClient) {
+    return;
+  }
+  const map = getAllTraderAmazonConnectionsMap();
+  const mapEntries = Object.values(map);
+
+  for (const trader of tradersList) {
+    if (!trader || typeof trader !== 'object') continue;
+    const dbToken = String(
+      trader.amazon_refresh_token ||
+        trader.refresh_token ||
+        trader.api_keys?.amazon?.refreshToken ||
+        trader.api_keys?.amazon?.refresh_token ||
+        ''
+    ).trim();
+    if (dbToken) continue;
+
+    const tId = String(trader.id || '').trim();
+    const sId = String(trader.seller_id || '').trim();
+    if (!tId && !sId) continue;
+
+    const matchedLocal =
+      (tId && map[tId]?.refreshToken ? map[tId] : null) ||
+      (sId && map[sId]?.refreshToken ? map[sId] : null) ||
+      mapEntries.find(
+        (entry) =>
+          Boolean(entry?.refreshToken) &&
+          ((tId && entry?.traderId === tId) || (sId && entry?.sellerId === sId))
+      );
+
+    const globalSettings = getAmazonSpApiSettings();
+    const matchingGlobalSettingsToken =
+      globalSettings.refreshToken &&
+      sId &&
+      String(globalSettings.sellerId || '').trim().toUpperCase() === sId.toUpperCase()
+        ? String(globalSettings.refreshToken).trim()
+        : '';
+
+    const localTok = String(matchedLocal?.refreshToken || matchingGlobalSettingsToken || '').trim();
+    if (!localTok) continue;
+
+    try {
+      const updatePayload: Record<string, any> = { refresh_token: localTok };
+      if (sId) updatePayload.seller_id = sId;
+      let res: any = null;
+      if (tId) {
+        res = await supabaseClient
+          .from('traders')
+          .update(updatePayload)
+          .eq('id', tId)
+          .eq('user_id', userId);
+      } else if (sId) {
+        res = await supabaseClient
+          .from('traders')
+          .update(updatePayload)
+          .eq('seller_id', sId)
+          .eq('user_id', userId);
+      }
+      if (res?.error && supabaseClient.functions) {
+        await supabaseClient.functions
+          .invoke('update-trader', {
+            body: {
+              traderId: tId || undefined,
+              sellerId: sId || undefined,
+              updates: updatePayload,
+            },
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // non-fatal background sync
+    }
+  }
 }
 
 export function normalizePlatformKey(platform?: string | null): string {
