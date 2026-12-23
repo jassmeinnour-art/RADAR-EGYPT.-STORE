@@ -267,7 +267,7 @@ Deno.serve(async (req: Request) => {
 
     const b: Record<string, any> = { ...queryParams, ...parsedBody };
     const action = String(b.action || '').trim();
-    const traderId = String(b.traderId || b.sellerId || b.merchantId || '').trim();
+    const traderId = String(b.traderId || b.trader_id || b.sellerId || b.seller_id || b.merchantId || '').trim();
 
     if (action === 'ping' || action === 'health' || (req.method === 'GET' && !traderId && !b.refreshToken && !b.code)) {
       return new Response(
@@ -371,24 +371,44 @@ Deno.serve(async (req: Request) => {
 
       const lookupCandidates = Array.from(
         new Set(
-          [traderId, String(b.sellerId || '').trim(), String(b.merchantId || '').trim()].filter(
-            (v) => Boolean(v) && v !== 'all'
-          )
+          [
+            traderId,
+            String(b.sellerId || b.seller_id || '').trim(),
+            String(b.merchantId || '').trim(),
+          ].filter((v) => Boolean(v) && v !== 'all')
         )
       );
+      const isUuidCandidate = (val: string) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
       if (lookupCandidates.length > 0) {
         try {
           for (const candidate of lookupCandidates) {
-            if (dbTrader) break;
-            const { data: byId } = await supabaseAdmin
-              .from('traders')
-              .select('*')
-              .eq('id', candidate)
-              .maybeSingle();
-            if (byId) {
-              dbTrader = byId;
+            if (
+              dbTrader &&
+              (dbTrader.amazon_refresh_token ||
+                dbTrader.refresh_token ||
+                dbTrader.api_keys?.amazon?.refreshToken ||
+                dbTrader.api_keys?.amazon?.refresh_token)
+            ) {
               break;
+            }
+            if (isUuidCandidate(candidate)) {
+              const { data: byId } = await supabaseAdmin
+                .from('traders')
+                .select('*')
+                .eq('id', candidate)
+                .maybeSingle();
+              if (byId) {
+                dbTrader = byId;
+                const hasTok = Boolean(
+                  byId?.amazon_refresh_token ||
+                    byId?.refresh_token ||
+                    byId?.api_keys?.amazon?.refreshToken ||
+                    byId?.api_keys?.amazon?.refresh_token
+                );
+                if (hasTok) break;
+              }
             }
             const { data: bySellerIdRows } = await supabaseAdmin
               .from('traders')
@@ -397,6 +417,7 @@ Deno.serve(async (req: Request) => {
               .limit(10);
             if (Array.isArray(bySellerIdRows) && bySellerIdRows.length > 0) {
               dbTrader =
+                bySellerIdRows.find((r: any) => r?.amazon_refresh_token || r?.refresh_token || r?.api_keys?.amazon?.refreshToken) ||
                 bySellerIdRows.find((r: any) => r?.seller_name === 'خالد محروس') ||
                 bySellerIdRows.find((r: any) => !String(r?.seller_name || '').includes('خالد محمد')) ||
                 bySellerIdRows[0];

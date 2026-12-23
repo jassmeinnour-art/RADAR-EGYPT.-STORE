@@ -451,16 +451,40 @@ async function invokeImageCompetitorApiOnce(
     recognizedProduct?: Partial<RecognizedProduct>;
     keywords?: string[];
     traderId?: string | null;
+    trader_id?: string | null;
+    sellerId?: string | null;
     productId?: string | null;
     persist?: boolean;
   },
   timeoutMs: number
 ): Promise<ImageCompetitorSearchResponse> {
-  const stageLabel = payload.platform ? `${payload.action}:${payload.platform}` : payload.action;
+  const {
+    refreshToken: _ignoredRefreshToken,
+    refresh_token: _ignoredSnakeRefreshToken,
+    amazon_refresh_token: _ignoredAmazonRefreshToken,
+    ...cleanPayload
+  } = payload as typeof payload & {
+    refreshToken?: unknown;
+    refresh_token?: unknown;
+    amazon_refresh_token?: unknown;
+  };
+  const effectiveTraderId = cleanPayload.traderId ?? cleanPayload.trader_id ?? null;
+  const normalizedPayload = {
+    ...cleanPayload,
+    traderId: effectiveTraderId,
+    trader_id: cleanPayload.trader_id ?? effectiveTraderId,
+    sellerId: cleanPayload.sellerId ?? null,
+  };
+  const traderIdSelected = Boolean(
+    (normalizedPayload.traderId && normalizedPayload.traderId !== 'all') ||
+      normalizedPayload.sellerId
+  );
+  const stageLabel = normalizedPayload.platform ? `${normalizedPayload.action}:${normalizedPayload.platform}` : normalizedPayload.action;
   const startedAt = Date.now();
   let edgeFailureNote = '';
 
   let edgeFallbackCandidate: ImageCompetitorSearchResponse | null = null;
+  console.info(`[image-competitor-search] request stage=${stageLabel} trader_id_selected=${traderIdSelected}`);
 
   // 1. Primary path: Supabase Edge Function `image-competitor-search` (POST JSON Base64)
   if (isSupabaseConfigured && supabaseClient) {
@@ -481,7 +505,7 @@ async function invokeImageCompetitorApiOnce(
         'image-competitor-search',
         {
           method: 'POST',
-          body: payload,
+          body: normalizedPayload,
           headers: Object.keys(edgeHeaders).length > 0 ? edgeHeaders : undefined,
         }
       );
@@ -610,7 +634,7 @@ async function invokeImageCompetitorApiOnce(
     const resp = await fetch('/api/image-competitor-search', {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(normalizedPayload),
       signal: controller.signal,
     });
 
@@ -701,6 +725,8 @@ export async function invokeImageCompetitorApi(
     recognizedProduct?: Partial<RecognizedProduct>;
     keywords?: string[];
     traderId?: string | null;
+    trader_id?: string | null;
+    sellerId?: string | null;
     productId?: string | null;
     persist?: boolean;
   },

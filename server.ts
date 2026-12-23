@@ -8939,13 +8939,39 @@ async function analyzeProductImageServer(base64: string, mimeType: string) {
   };
 }
 
+const SERVER_UUID_PATTERN_IMG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function extractServerTraderRefreshToken(trader: Record<string, any> | null | undefined): {
+  token: string;
+  source: string;
+} {
+  if (!trader || typeof trader !== 'object') return { token: '', source: 'none' };
+  const amazonRefresh = normalizeCredentialValue(trader.amazon_refresh_token);
+  if (amazonRefresh) return { token: amazonRefresh, source: 'traders.amazon_refresh_token' };
+  const refresh = normalizeCredentialValue(trader.refresh_token);
+  if (refresh) return { token: refresh, source: 'traders.refresh_token' };
+  const apiCamel = normalizeCredentialValue(trader.api_keys?.amazon?.refreshToken);
+  if (apiCamel) return { token: apiCamel, source: 'traders.api_keys.amazon.refreshToken' };
+  const apiSnake = normalizeCredentialValue(trader.api_keys?.amazon?.refresh_token);
+  if (apiSnake) return { token: apiSnake, source: 'traders.api_keys.amazon.refresh_token' };
+  return { token: '', source: 'none' };
+}
+
+function pickBestServerTraderRow(rows: any[]): Record<string, any> | null {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const withToken = rows.find((r) => Boolean(extractServerTraderRefreshToken(r).token));
+  if (withToken) return withToken;
+  return rows[0];
+}
+
 async function searchAmazonEgyptByKeywordsServer(
   queries: string[],
   product: Record<string, any>,
   keywords: string[],
   marketerUid?: string,
   traderId?: string | null,
-  marketerAccessToken?: string
+  marketerAccessToken?: string,
+  sellerId?: string | null
 ) {
   try {
     const activeQueries = queries.filter((q) => q && q.trim().length >= 2).slice(0, 4);
@@ -8955,13 +8981,17 @@ async function searchAmazonEgyptByKeywordsServer(
 
     let s: Record<string, any> = {};
     let dbTrader: Record<string, any> | null = null;
+    const traderIdSelected = Boolean((traderId && traderId !== 'all') || sellerId);
     const { url: supabaseUrl, anonKey: supabaseAnonKey } = getServerSupabaseConfig();
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
     const dbReadToken = serviceRoleKey || marketerAccessToken || supabaseAnonKey;
+    const sbHeaders =
+      supabaseUrl && dbReadToken
+        ? { apikey: supabaseAnonKey || dbReadToken, Authorization: `Bearer ${dbReadToken}`, 'Content-Type': 'application/json' }
+        : null;
 
-    if (supabaseUrl && dbReadToken) {
+    if (supabaseUrl && sbHeaders) {
       try {
-        const sbHeaders = { apikey: supabaseAnonKey || dbReadToken, Authorization: `Bearer ${dbReadToken}` };
         const settingsRes = await fetch(`${supabaseUrl}/rest/v1/settings?select=*&limit=25`, {
           headers: sbHeaders,
           signal: AbortSignal.timeout(5000),
@@ -8987,20 +9017,67 @@ async function searchAmazonEgyptByKeywordsServer(
         // non-fatal
       }
 
+      const lookupCandidates = Array.from(
+        new Set([traderId, sellerId].map((v) => String(v || '').trim()).filter((v) => Boolean(v) && v !== 'all'))
+      );
+
       try {
-        const sbHeaders = { apikey: supabaseAnonKey || dbReadToken, Authorization: `Bearer ${dbReadToken}` };
-        const traderEndpoint = traderId && traderId !== 'all'
-          ? `${supabaseUrl}/rest/v1/traders?select=*&or=(id.eq.${encodeURIComponent(traderId)},seller_id.eq.${encodeURIComponent(traderId)})&limit=1`
-          : marketerUid
+        for (const candidate of lookupCandidates) {
+          if (SERVER_UUID_PATTERN_IMG.test(candidate)) {
+            const idResp = await fetch(
+              `${supabaseUrl}/rest/v1/traders?select=*&id=eq.${encodeURIComponent(candidate)}&limit=1`,
+              { headers: sbHeaders, signal: AbortSignal.timeout(5000) }
+            );
+            if (idResp.ok) {
+              const rows = (await idResp.json()) as any[];
+              if (Array.isArray(rows) && rows.length > 0) {
+                dbTrader = rows[0];
+                if (extractServerTraderRefreshToken(dbTrader).token) {
+                  break;
+                }
+                const linkedSellerId = String(dbTrader?.seller_id || '').trim();
+                if (linkedSellerId) {
+                  const sameSellerResp = await fetch(
+                    `${supabaseUrl}/rest/v1/traders?select=*&seller_id=eq.${encodeURIComponent(linkedSellerId)}&limit=10`,
+                    { headers: sbHeaders, signal: AbortSignal.timeout(5000) }
+                  );
+                  if (sameSellerResp.ok) {
+                    const sameRows = (await sameSellerResp.json()) as any[];
+                    const best = pickBestServerTraderRow(sameRows);
+                    if (best && extractServerTraderRefreshToken(best).token) {
+                      dbTrader = best;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const sellerResp = await fetch(
+            `${supabaseUrl}/rest/v1/traders?select=*&seller_id=eq.${encodeURIComponent(candidate)}&limit=10`,
+            { headers: sbHeaders, signal: AbortSignal.timeout(5000) }
+          );
+          if (sellerResp.ok) {
+            const rows = (await sellerResp.json()) as any[];
+            const best = pickBestServerTraderRow(rows);
+            if (best) {
+              dbTrader = best;
+              if (extractServerTraderRefreshToken(best).token) {
+                break;
+              }
+            }
+          }
+        }
+
+        if (!traderIdSelected && !dbTrader) {
+          const fallbackEndpoint = marketerUid
             ? `${supabaseUrl}/rest/v1/traders?select=*&user_id=eq.${encodeURIComponent(marketerUid)}&limit=10`
             : `${supabaseUrl}/rest/v1/traders?select=*&order=created_at.desc&limit=15`;
-        const traderResp = await fetch(traderEndpoint, { headers: sbHeaders, signal: AbortSignal.timeout(5000) });
-        if (traderResp.ok) {
-          const rows = (await traderResp.json()) as any[];
-          if (Array.isArray(rows) && rows.length > 0) {
-            dbTrader =
-              rows.find((r) => r?.amazon_refresh_token || r?.refresh_token || r?.api_keys?.amazon?.refreshToken) ||
-              rows[0];
+          const traderResp = await fetch(fallbackEndpoint, { headers: sbHeaders, signal: AbortSignal.timeout(5000) });
+          if (traderResp.ok) {
+            const rows = (await traderResp.json()) as any[];
+            dbTrader = pickBestServerTraderRow(rows);
           }
         }
       } catch {
@@ -9034,20 +9111,72 @@ async function searchAmazonEgyptByKeywordsServer(
         s.AMAZON_CLIENT_SECRET ||
         AMAZON_SP_API_CONFIG.DEFAULT_CLIENT_SECRET
     );
-    let refreshToken = normalizeCredentialValue(
-      dbTrader?.amazon_refresh_token ||
-        dbTrader?.refresh_token ||
-        dbTrader?.api_keys?.amazon?.refreshToken ||
-        dbTrader?.api_keys?.amazon?.refresh_token ||
-        s.refresh_token ||
-        s.refreshToken ||
-        s.amazon_refresh_token ||
-        s.AMAZON_REFRESH_TOKEN ||
-        process.env.SP_API_REFRESH_TOKEN ||
-        process.env.AMAZON_REFRESH_TOKEN ||
-        process.env.REFRESH_TOKEN ||
-        AMAZON_SP_API_CONFIG.DEFAULT_REFRESH_TOKEN
-    );
+
+    const extracted = extractServerTraderRefreshToken(dbTrader);
+    let refreshToken = extracted.token;
+    let refreshTokenSource = extracted.source;
+
+    if (!refreshToken && supabaseUrl && sbHeaders && dbTrader?.id) {
+      try {
+        const connResp = await fetch(
+          `${supabaseUrl}/rest/v1/platform_connections?select=*&trader_id=eq.${encodeURIComponent(String(dbTrader.id))}&limit=10`,
+          { headers: sbHeaders, signal: AbortSignal.timeout(5000) }
+        );
+        if (connResp.ok) {
+          const conns = (await connResp.json()) as any[];
+          for (const conn of Array.isArray(conns) ? conns : []) {
+            const plat = String(conn?.platform || '').toLowerCase();
+            if (plat && !plat.includes('amazon')) continue;
+            const candidate = normalizeCredentialValue(
+              conn?.amazon_refresh_token ||
+                conn?.refresh_token ||
+                conn?.credentials?.refresh_token ||
+                conn?.credentials?.refreshToken ||
+                (typeof conn?.api_token === 'string' && conn.api_token.trim().startsWith('Atzr|') ? conn.api_token : '')
+            );
+            if (candidate) {
+              refreshToken = candidate;
+              refreshTokenSource = 'platform_connections->traders.refresh_token';
+              await fetch(`${supabaseUrl}/rest/v1/traders?id=eq.${encodeURIComponent(String(dbTrader.id))}`, {
+                method: 'PATCH',
+                headers: sbHeaders,
+                body: JSON.stringify({ refresh_token: candidate }),
+                signal: AbortSignal.timeout(5000),
+              }).catch(() => null);
+              break;
+            }
+          }
+        }
+      } catch {
+        // platform_connections optional
+      }
+
+      if (!refreshToken) {
+        const settingsTok = normalizeCredentialValue(s.amazon_refresh_token || s.refresh_token || s.refreshToken);
+        const settingsSeller = String(s.seller_id || s.sellerId || '').trim();
+        if (
+          settingsTok &&
+          (!settingsSeller || !dbTrader?.seller_id || settingsSeller === String(dbTrader.seller_id).trim())
+        ) {
+          refreshToken = settingsTok;
+          refreshTokenSource = 'settings->traders.refresh_token';
+          await fetch(`${supabaseUrl}/rest/v1/traders?id=eq.${encodeURIComponent(String(dbTrader.id))}`, {
+            method: 'PATCH',
+            headers: sbHeaders,
+            body: JSON.stringify({ refresh_token: settingsTok }),
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => null);
+        }
+      }
+    }
+
+    if (!refreshToken && !traderIdSelected) {
+      const settingsTok = normalizeCredentialValue(s.amazon_refresh_token || s.refresh_token || s.refreshToken);
+      if (settingsTok) {
+        refreshToken = settingsTok;
+        refreshTokenSource = 'settings';
+      }
+    }
 
     if (marketerUid) {
       const saved = marketerSpApiStore.get(marketerUid) || (await getMarketerSpApiSettingsServer(marketerUid, marketerAccessToken));
@@ -9065,10 +9194,24 @@ async function searchAmazonEgyptByKeywordsServer(
     }
 
     console.log(
-      `[image-competitor-search] amazon creds hasClientId=${Boolean(clientId)} hasClientSecret=${Boolean(
-        clientSecret
-      )} hasRefreshToken=${Boolean(refreshToken)} traderFound=${Boolean(dbTrader?.id)} marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG}`
+      `[image-competitor-search] amazon creds trader_id_selected=${traderIdSelected} traderFound=${Boolean(
+        dbTrader?.id
+      )} ClientId=${Boolean(clientId)} Secret=${Boolean(clientSecret)} RefreshToken=${Boolean(
+        refreshToken
+      )} tokenSource=${refreshTokenSource} marketplace=${AMAZON_EG_MARKETPLACE_ID_IMG}`
     );
+
+    if (!clientId || !clientSecret || !refreshToken) {
+      const missingMsg = `فشل الحصول على Access Token — بيانات ربط Amazon SP-API غير مكتملة (trader_id_selected:${traderIdSelected}, ClientId:${Boolean(
+        clientId
+      )}, Secret:${Boolean(clientSecret)}, RefreshToken:${Boolean(refreshToken)}).`;
+      console.warn(
+        `[image-competitor-search] amazon access_token=failed reason=missing_credentials trader_id_selected=${traderIdSelected} ClientId=${Boolean(
+          clientId
+        )} Secret=${Boolean(clientSecret)} RefreshToken=${Boolean(refreshToken)}`
+      );
+      throw new Error(missingMsg);
+    }
 
     let accessToken = '';
     try {
@@ -9586,9 +9729,19 @@ app.options('/api/image-competitor-search', (_req, res) => {
 app.post('/api/image-competitor-search', async (req, res) => {
   try {
     const body = req.body || {};
+    const normalizeServerOptionalId = (val: unknown): string | null => {
+      if (val === null || val === undefined) return null;
+      const str = String(val).trim();
+      if (!str || str === 'all' || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') {
+        return null;
+      }
+      return str;
+    };
     const action = String(body.action || 'search').trim();
     const imageDataUrl = String(body.imageDataUrl || '').trim();
-    const traderId = body.traderId ? String(body.traderId).trim() : null;
+    const traderId = normalizeServerOptionalId(body.traderId ?? body.trader_id ?? body.merchantId);
+    const sellerId = normalizeServerOptionalId(body.sellerId ?? body.seller_id);
+    const traderIdSelected = Boolean(traderId || sellerId);
     const incomingKeywords: string[] = Array.isArray(body.keywords)
       ? body.keywords.map((k: unknown) => String(k || '').trim()).filter(Boolean).slice(0, 12)
       : [];
@@ -9598,6 +9751,9 @@ app.post('/api/image-competitor-search', async (req, res) => {
         : {};
 
     const marketer = await resolveAuthenticatedMarketer(req).catch(() => null);
+    console.log(
+      `[image-competitor-search] request action=${action} platform=${String(body.platform || 'all')} trader_id_selected=${traderIdSelected} has_user=${Boolean(marketer?.uid)}`
+    );
 
     let recognizedProduct: Record<string, any> = {
       productNameAr: String(incomingRecognized.productNameAr || '').trim(),
@@ -9727,7 +9883,7 @@ app.post('/api/image-competitor-search', async (req, res) => {
       const platformKey = requestedPlatform as 'amazon' | 'noon' | 'jumia';
       const runner =
         platformKey === 'amazon'
-          ? () => searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId, marketer?.accessToken)
+          ? () => searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId, marketer?.accessToken, sellerId)
           : platformKey === 'noon'
             ? () => searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)
             : () => searchJumiaEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords);
@@ -9745,7 +9901,7 @@ app.post('/api/image-competitor-search', async (req, res) => {
 
     const [amazonTimed, noonTimed, jumiaTimed] = await Promise.all([
       runTimedPlatformServer('amazon', () =>
-        searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId, marketer?.accessToken)
+        searchAmazonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords, marketer?.uid, traderId, marketer?.accessToken, sellerId)
       ),
       runTimedPlatformServer('noon', () =>
         searchNoonEgyptByKeywordsServer(queries, recognizedProduct, activeKeywords)

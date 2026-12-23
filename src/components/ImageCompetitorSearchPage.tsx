@@ -48,6 +48,8 @@ import {
   fetchMarketerImageSearches,
   addImageResultAsCompetitor,
 } from '../utils/imageCompetitorSearch';
+import { syncLocalTraderRefreshTokensToSupabase } from '../utils/sellerCentralExcelImporter';
+import { extractTraderSellerId } from '../utils/traderReconciliation';
 
 interface ImageCompetitorSearchPageProps {
   onShowToast?: (msg: string) => void;
@@ -154,7 +156,38 @@ export default function ImageCompetitorSearchPage({
   const [traders, setTraders] = useState<Trader[]>([]);
   const [products, setProducts] = useState<TraderProductOption[]>([]);
   const [selectedTraderId, setSelectedTraderId] = useState<string>('');
+  const selectedTraderIdRef = useRef<string>('');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
+
+  const resolveSelectedTraderContext = useCallback(
+    (overrideTraderId?: string | null) => {
+      const rawId = String(
+        overrideTraderId !== undefined
+          ? overrideTraderId || ''
+          : selectedTraderIdRef.current || selectedTraderId || ''
+      ).trim();
+      const effectiveTraderId =
+        rawId && rawId !== 'all' && rawId.toLowerCase() !== 'null' && rawId.toLowerCase() !== 'undefined'
+          ? rawId
+          : null;
+      const matchedTrader = effectiveTraderId
+        ? traders.find(
+            (t) =>
+              String(t.id || '').trim() === effectiveTraderId ||
+              extractTraderSellerId(t) === effectiveTraderId
+          ) || null
+        : null;
+      const extractedSeller = matchedTrader
+        ? extractTraderSellerId(matchedTrader)
+        : effectiveTraderId && /^A[A-Z0-9]{8,}$/i.test(effectiveTraderId)
+          ? effectiveTraderId
+          : '';
+      const effectiveSellerId = extractedSeller || null;
+      const traderIdSelected = Boolean(effectiveTraderId || effectiveSellerId);
+      return { effectiveTraderId, effectiveSellerId, traderIdSelected };
+    },
+    [selectedTraderId, traders]
+  );
 
   // History
   const [history, setHistory] = useState<SavedImageSearchRecord[]>([]);
@@ -169,6 +202,7 @@ export default function ImageCompetitorSearchPage({
       ]);
       setUsedSearchesCount(count);
       setTraders(traderList || []);
+      void syncLocalTraderRefreshTokensToSupabase(user.uid, traderList || []).catch(() => 0);
 
       if (isSupabaseConfigured && supabaseClient) {
         const { data: subData } = await supabaseClient
@@ -326,7 +360,8 @@ export default function ImageCompetitorSearchPage({
 
   const runParallelPlatformSearches = async (
     recognized: RecognizedProduct,
-    activeKeywords: string[]
+    activeKeywords: string[],
+    lockedTraderContext?: { effectiveTraderId: string | null; effectiveSellerId: string | null; traderIdSelected: boolean }
   ): Promise<Record<CompetitorPlatform, PlatformSearchResult>> => {
     const nextPlatforms: Record<CompetitorPlatform, PlatformSearchResult> = {
       amazon: makeEmptyPlatformResult('amazon'),
@@ -338,6 +373,14 @@ export default function ImageCompetitorSearchPage({
     setPlatformLoading({ amazon: true, noon: true, jumia: true });
     setPhase('searching');
 
+    const { effectiveTraderId, effectiveSellerId, traderIdSelected } =
+      lockedTraderContext || resolveSelectedTraderContext();
+    console.info(
+      `[image-competitor-search] UI dispatch search_platform trader_id_selected=${traderIdSelected} has_trader_id=${Boolean(
+        effectiveTraderId
+      )} has_seller_id=${Boolean(effectiveSellerId)}`
+    );
+
     const tasks = PLATFORM_ORDER.map(async (platformKey) => {
       const start = Date.now();
       try {
@@ -347,7 +390,9 @@ export default function ImageCompetitorSearchPage({
             platform: platformKey,
             recognizedProduct: recognized,
             keywords: activeKeywords,
-            traderId: selectedTraderId || null,
+            traderId: effectiveTraderId,
+            trader_id: effectiveTraderId,
+            sellerId: effectiveSellerId,
             productId: selectedProductId || null,
           },
           {
@@ -446,6 +491,14 @@ export default function ImageCompetitorSearchPage({
     setQueriesUsed([]);
 
     try {
+      const traderContext = resolveSelectedTraderContext();
+      const { effectiveTraderId, effectiveSellerId, traderIdSelected } = traderContext;
+      console.info(
+        `[image-competitor-search] UI dispatch analyze trader_id_selected=${traderIdSelected} has_trader_id=${Boolean(
+          effectiveTraderId
+        )} has_seller_id=${Boolean(effectiveSellerId)}`
+      );
+
       // Step 1: Analyze image with Gemini (independent >=120s timeout + 1 auto-retry on abort/timeout)
       setPhase('analyzing');
       const analyzeStart = Date.now();
@@ -453,7 +506,9 @@ export default function ImageCompetitorSearchPage({
         {
           action: 'analyze',
           imageDataUrl,
-          traderId: selectedTraderId || null,
+          traderId: effectiveTraderId,
+          trader_id: effectiveTraderId,
+          sellerId: effectiveSellerId,
           productId: selectedProductId || null,
         },
         {
@@ -486,7 +541,7 @@ export default function ImageCompetitorSearchPage({
       setPhase('recognized');
 
       // Step 2: Search Amazon, Noon & Jumia in parallel with independent timeouts & errors
-      await runParallelPlatformSearches(recognized, extractedKeywords);
+      await runParallelPlatformSearches(recognized, extractedKeywords, traderContext);
       setRetryNotice(null);
       setPhase('done');
 
@@ -534,7 +589,8 @@ export default function ImageCompetitorSearchPage({
         keywords: cleanKeywords,
       };
 
-      await runParallelPlatformSearches(targetProduct, cleanKeywords);
+      const traderContext = resolveSelectedTraderContext();
+      await runParallelPlatformSearches(targetProduct, cleanKeywords, traderContext);
       setRetryNotice(null);
       setPhase('done');
 
@@ -864,9 +920,12 @@ export default function ImageCompetitorSearchPage({
                   التاجر
                 </label>
                 <select
+                  data-testid="image-search-trader-select"
                   value={selectedTraderId}
                   onChange={(e) => {
-                    setSelectedTraderId(e.target.value);
+                    const nextVal = e.target.value;
+                    selectedTraderIdRef.current = nextVal;
+                    setSelectedTraderId(nextVal);
                     setSelectedProductId('');
                   }}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:border-amber-500 outline-none"
